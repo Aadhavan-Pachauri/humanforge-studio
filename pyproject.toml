@@ -1,0 +1,18 @@
+[project]
+name = "humanforge"
+version = "1.0.0"
+description = "Adversarial humanization studio: 12B Q4 humanizer vs. AI detector on dual T4 GPUs."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]

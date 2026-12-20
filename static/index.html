@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-density="comfortable">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HumanForge Studio — Local Writing Suite</title>
+  <meta name="description" content="Local QuillBot-class writing suite with paraphraser, grammar, detector, summariser, writer, citations, plagiarism, translator and a dual-GPU GAN humanizer lab." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2320beff'/%3E%3Cpath d='M18 14v36M46 14v36M18 32h28' stroke='%2308111d' stroke-width='8' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <aside class="sidebar" id="sidebar" aria-label="Primary">
+      <a class="brand" href="#/dashboard" aria-label="HumanForge home">
+        <span class="brand-mark" aria-hidden="true">H</span>
+        <span><strong>HumanForge</strong><small>LOCAL WRITING SUITE</small></span>
+      </a>
+
+      <nav class="nav" id="mainNav">
+        <p class="nav-label">Workspace</p>
+        <a href="#/dashboard" data-route="dashboard"><span class="ico">▦</span> Dashboard</a>
+        <a href="#/paraphrase" data-route="paraphrase"><span class="ico">✦</span> Paraphraser</a>
+        <a href="#/humanizer" data-route="humanizer"><span class="ico">⚔</span> Humanizer Lab</a>
+        <a href="#/detector" data-route="detector"><span class="ico">◎</span> AI Detector</a>
+
+        <p class="nav-label">Writing tools</p>
+        <a href="#/grammar" data-route="grammar"><span class="ico">✓</span> Grammar Checker <em class="tag">LIVE</em></a>
+        <a href="#/summarizer" data-route="summarizer"><span class="ico">≡</span> Summarizer</a>
+        <a href="#/writer" data-route="writer"><span class="ico">✎</span> AI Writer</a>
+        <a href="#/plagiarism" data-route="plagiarism"><span class="ico">⧉</span> Plagiarism Checker</a>
+        <a href="#/citation" data-route="citation"><span class="ico"> ❝</span> Citation Generator</a>
+        <a href="#/translator" data-route="translator"><span class="ico">文</span> Translator</a>
+
+        <p class="nav-label">Library &amp; system</p>
+        <a href="#/history" data-route="history"><span class="ico">◷</span> History</a>
+        <a href="#/models" data-route="models"><span class="ico">⬢</span> Models &amp; GPUs</a>
+        <a href="#/settings" data-route="settings"><span class="ico">⚙</span> Settings</a>
+        <a href="#/docs" data-route="docs"><span class="ico">?</span> Guide &amp; architecture</a>
+      </nav>
+
+      <div class="side-card">
+        <div class="side-card-head"><span>Engine</span><span id="enginePill" class="pill pill-warn">checking…</span></div>
+        <p id="sideEngineText" class="muted small">Local demo engine runs anywhere. Download the 12B Q4 models for neural mode.</p>
+        <button class="btn btn-primary btn-block" id="openSetupBtn" type="button">Run setup wizard</button>
+        <button class="btn btn-ghost btn-block" id="importBtn" type="button">Import document</button>
+        <input id="importFile" type="file" accept=".txt,.md,.csv,.json" hidden />
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button class="icon-btn mobile-only" id="menuBtn" type="button" aria-label="Toggle navigation">☰</button>
+        <div class="topbar-title">
+          <h1 id="pageTitle">Dashboard</h1>
+          <p id="pageSubtitle" class="muted">Your local writing studio</p>
+        </div>
+        <div class="topbar-actions">
+          <label class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="globalSearch" type="search" placeholder="Search tools, history, settings…" autocomplete="off" />
+          </label>
+          <div id="searchResults" class="search-results" hidden></div>
+          <span class="gpu-pill" id="gpuPill" data-tip="GPU and engine status. Click Models &amp; GPUs for dual-T4 allocation, memory and download controls.">—</span>
+          <button class="icon-btn" id="themeBtn" type="button" data-tip="Switch between dark and light studio themes.">◐</button>
+          <a class="icon-btn" href="#/settings" data-tip="Open all settings. Hover any control for 3 seconds to read what it does.">⚙</a>
+        </div>
+      </header>
+
+      <main id="view" class="view" tabindex="-1" aria-live="polite"></main>
+
+      <footer class="footer">
+        <span>HumanForge runs 100% locally. Your text never leaves this machine unless you enable model downloads.</span>
+        <span class="muted">Dual-T4 ready · 12B Q4 humanizer · GAN detector loop</span>
+      </footer>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/pages/dashboard.js"></script>
+  <script src="/static/js/pages/paraphrase.js"></script>
+  <script src="/static/js/pages/humanizer.js"></script>
+  <script src="/static/js/pages/detector.js"></script>
+  <script src="/static/js/pages/grammar.js"></script>
+  <script src="/static/js/pages/summarizer.js"></script>
+  <script src="/static/js/pages/writer.js"></script>
+  <script src="/static/js/pages/plagiarism.js"></script>
+  <script src="/static/js/pages/citation.js"></script>
+  <script src="/static/js/pages/translator.js"></script>
+  <script src="/static/js/pages/history.js"></script>
+  <script src="/static/js/pages/models.js"></script>
+  <script src="/static/js/pages/settings.js"></script>
+  <script src="/static/js/pages/docs.js"></script>
+  <script src="/static/js/router.js"></script>
+</body>
+</html>

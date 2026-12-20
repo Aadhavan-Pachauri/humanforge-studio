@@ -1,0 +1,427 @@
+"""HumanForge API server.
+
+Serves the Kaggle/QuillBot-inspired studio UI, the adversarial humanizer, the
+AI detector and the full local writing suite. Neural models are loaded lazily
+by the engine registry; demo mode runs anywhere.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__ as VERSION
+from app.config import STATIC_DIR, settings
+from app.core import history, settings_store
+from app.core.metrics import text_stats
+from app.core.system import gpu_info, torch_available
+from app.engines import registry, suite
+from app.engines.base import ModelNotReady
+from app.engines.gan import GanOrchestrator, detection_schema
+from app.models import manager
+from app.schemas import DetectRequest, GanRequest, HumanizeRequest
+from app.schemas_suite import (
+    CitationRequest,
+    GrammarRequest,
+    ParaphraseRequest,
+    PlagiarismRequest,
+    SettingsPatch,
+    SummarizeRequest,
+    TranslateRequest,
+    WriterRequest,
+)
+
+app = FastAPI(title="HumanForge Studio", version=VERSION, docs_url="/api/docs", redoc_url=None)
+
+_ENGINES: dict = {}
+_ENGINES_LOCK = threading.Lock()
+
+
+def _get_engines() -> tuple[GanOrchestrator, object, object]:
+    with _ENGINES_LOCK:
+        backend = str(settings_store.get_value("detection.backend", "classifier"))
+        if "gan" not in _ENGINES or _ENGINES.get("backend") != backend:
+            humanizer, detector, gan = registry.build_engines()
+            _ENGINES.update({"gan": gan, "humanizer": humanizer, "detector": detector, "backend": backend})
+        return _ENGINES["gan"], _ENGINES["humanizer"], _ENGINES["detector"]
+
+
+def _humanize_options(req: HumanizeRequest | GanRequest):
+    return req.options
+
+
+def _maybe_save(kind: str, source: str, output: str, meta: dict, enabled: bool = True) -> None:
+    if not enabled or not bool(settings_store.get_value("interface.autosave_history", True)):
+        return
+    try:
+        history.add_run(kind, source, output, meta)
+    except Exception:
+        pass
+
+
+def _error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ModelNotReady):
+        return HTTPException(status_code=503, detail={"message": str(exc), "hint": exc.hint})
+    return HTTPException(status_code=500, detail=str(exc))
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    settings.ensure_dirs()
+    history.init_db()
+
+
+@app.get("/api/health")
+def health() -> dict:
+    readiness = registry.model_readiness()
+    return {
+        "ok": True,
+        "version": VERSION,
+        "engine_mode": readiness["mode"],
+        "readiness": readiness,
+        "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+
+
+@app.get("/api/system")
+def system() -> dict:
+    gpus = gpu_info()
+    readiness = registry.model_readiness()
+    return {
+        "version": VERSION,
+        "engine_mode": readiness["mode"],
+        "readiness": readiness,
+        "torch_available": torch_available(),
+        "cuda_available": bool(gpus),
+        "gpu_count": len(gpus),
+        "gpus": gpus,
+        "settings_file": str(settings.settings_file),
+        "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
+        "gpu_mode": str(settings_store.get_value("models.gpu_mode", "dedicated")),
+    }
+
+
+@app.get("/api/modes")
+def modes() -> dict:
+    return {"modes": suite.MODES}
+
+
+@app.get("/api/examples")
+def examples() -> dict:
+    return {
+        "documents": [
+            {
+                "id": "ai-explainer",
+                "title": "How AI summarisation works",
+                "kind": "essay",
+                "text": "Artificial intelligence systems can process large volumes of information at remarkable speed. They identify patterns, summarise key points, and generate responses that often appear coherent. However, speed alone does not guarantee understanding. A robust system must preserve meaning, respect context, and avoid inventing details that were never present in the source material. In conclusion, the future of summarisation depends on combining efficiency with accuracy.",
+            },
+            {
+                "id": "research-note",
+                "title": "Research note on remote work",
+                "kind": "report",
+                "text": "Remote work has fundamentally transformed modern organisations. Furthermore, digital collaboration tools have enabled distributed teams to coordinate seamlessly across geographic boundaries. It is important to note that productivity outcomes vary significantly. Moreover, employee wellbeing depends on trust, autonomy, and clear communication. Ultimately, long-term success requires thoughtful policies rather than permanent surveillance.",
+            },
+            {
+                "id": "human-story",
+                "title": "A human opening",
+                "kind": "story",
+                "text": "The train was already moving when Mara reached the platform. She laughed, out of breath, because of course it was. Her coffee sloshed onto a perfectly good notebook, which was annoying and somehow exactly right for Tuesday.",
+            },
+        ]
+    }
+
+
+# ----------------------------------------------------------------------
+# Settings
+# ----------------------------------------------------------------------
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    return settings_store.schema_payload()
+
+
+@app.put("/api/settings")
+def put_settings(payload: SettingsPatch) -> dict:
+    try:
+        values = settings_store.update_values(payload.values)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"values": values}
+
+
+@app.post("/api/settings/reset")
+def reset_settings(payload: dict | None = None) -> dict:
+    keys = (payload or {}).get("keys")
+    return {"values": settings_store.reset_values(keys)}
+
+
+# ----------------------------------------------------------------------
+# Models
+# ----------------------------------------------------------------------
+
+
+@app.get("/api/models")
+def list_models() -> dict:
+    return {
+        "models": manager.model_status(),
+        "readiness": registry.model_readiness(),
+        "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
+        "cache_dir": str(manager.hf_cache_dir()),
+        "gpus": gpu_info(),
+    }
+
+
+@app.post("/api/models/download")
+def download_models(payload: dict) -> dict:
+    keys = payload.get("keys") or ["humanizer", "detector"]
+    if not isinstance(keys, list):
+        raise HTTPException(status_code=422, detail="keys must be a list")
+    # Runtime toggle comes from settings or environment. run.sh --download-models
+    # sets the env flag before launch; users can also enable it in Settings.
+    if not (settings.allow_download or bool(settings_store.get_value("models.allow_download", False))):
+        raise HTTPException(
+            status_code=403,
+            detail="Downloads are disabled. Enable 'Allow in-app downloads' in Settings or restart with ./run.sh --download-models.",
+        )
+    try:
+        job = manager.download_jobs.start([str(k) for k in keys])
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return job
+
+
+@app.get("/api/models/jobs")
+def list_jobs() -> dict:
+    return {"jobs": manager.download_jobs.list()}
+
+
+@app.get("/api/models/jobs/{job_id}")
+def get_job(job_id: str) -> dict:
+    job = manager.download_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+# ----------------------------------------------------------------------
+# Detection / humanization / GAN
+# ----------------------------------------------------------------------
+
+
+@app.post("/api/detect")
+def detect(req: DetectRequest) -> dict:
+    try:
+        _gan, _hum, detector = _get_engines()
+        result = detector.detect(req.text, req.sensitivity)
+        out = detection_schema(result).model_dump()
+        out["stats"] = {**out.get("stats", {}), **text_stats(req.text)}
+        _maybe_save("detect", req.text, req.text, {"overall": out["overall"], "verdict": out["verdict"]})
+        return out
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _error(exc) from exc
+
+
+@app.post("/api/humanize")
+def humanize(req: HumanizeRequest) -> dict:
+    gan_req = GanRequest(text=req.text, options=req.options, max_rounds=1)
+    try:
+        gan, _h, _d = _get_engines()
+        result = gan.run_single(gan_req)
+        _maybe_save("humanize", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score}, req.save)
+        return result.model_dump()
+    except Exception as exc:
+        raise _error(exc) from exc
+
+
+@app.post("/api/gan")
+def run_gan(req: GanRequest) -> dict:
+    try:
+        gan, _h, _d = _get_engines()
+        result = gan.run(req)
+        _maybe_save("gan", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score, "rounds": result.accepted_rounds}, req.save)
+        return result.model_dump()
+    except Exception as exc:
+        raise _error(exc) from exc
+
+
+def _stream_events(producer) -> StreamingResponse:
+    q: queue.Queue = queue.Queue()
+
+    def progress(event: dict) -> None:
+        q.put(event)
+
+    def worker() -> None:
+        try:
+            producer(progress)
+        except Exception as exc:  # noqa: BLE001
+            q.put({"type": "error", "message": str(exc), "hint": getattr(exc, "hint", "")})
+        finally:
+            q.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def gen():
+        while True:
+            event = q.get()
+            if event is None:
+                break
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/gan/stream")
+def run_gan_stream(req: GanRequest) -> StreamingResponse:
+    gan, _h, _d = _get_engines()
+    def producer(progress):
+        result = gan.run(req, progress=progress)
+        _maybe_save("gan", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score, "rounds": result.accepted_rounds}, req.save)
+    return _stream_events(producer)
+
+
+@app.post("/api/paraphrase/stream")
+def paraphrase_stream(req: ParaphraseRequest) -> StreamingResponse:
+    def producer(progress):
+        progress({"type": "phase", "phase": "paraphrasing", "message": f"Applying {suite.MODES[req.mode]['label']} mode"})
+        result = suite.paraphrase_local(req.text, req.mode, req.strength, req.seed)
+        if req.save:
+            _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode})
+        progress({"type": "done", "result": result})
+    return _stream_events(producer)
+
+
+# ----------------------------------------------------------------------
+# QuillBot-class suite
+# ----------------------------------------------------------------------
+
+
+@app.post("/api/paraphrase")
+def paraphrase(req: ParaphraseRequest) -> dict:
+    result = suite.paraphrase_local(req.text, req.mode, req.strength, req.seed)
+    _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode}, req.save)
+    return result
+
+
+@app.post("/api/grammar")
+def grammar(req: GrammarRequest) -> dict:
+    result = suite.grammar_check(req.text)
+    _maybe_save("grammar", req.text, result["corrected"], {"score": result["score"], "issues": len(result["issues"])}, req.save)
+    return result
+
+
+@app.post("/api/summarize")
+def summarize(req: SummarizeRequest) -> dict:
+    result = suite.summarize_text(req.text, req.level)
+    _maybe_save("summarize", req.text, result["summary"], {"level": req.level}, req.save)
+    return result
+
+
+@app.post("/api/writer")
+def writer(req: WriterRequest) -> dict:
+    result = suite.write_article(req.topic, req.tone, req.length, req.seed)
+    _maybe_save("writer", req.topic, result["text"], {"tone": req.tone, "length": req.length}, req.save)
+    return result
+
+
+@app.post("/api/citation")
+def citation(req: CitationRequest) -> dict:
+    data = req.model_dump()
+    result = suite.format_citation(data)
+    _maybe_save("citation", str(data.get("title") or "Citation"), result["citation"], {"style": result["style"]}, req.save)
+    return result
+
+
+@app.post("/api/plagiarism")
+def plagiarism(req: PlagiarismRequest) -> dict:
+    sources = [s.model_dump() for s in req.sources]
+    corpus: list[dict] = []
+    if req.include_history:
+        try:
+            for run in history.export_runs()[:100]:
+                if run.get("input_text") and run["input_text"] != req.text:
+                    corpus.append({"title": f"History #{run['id']}", "text": run["input_text"]})
+        except Exception:
+            corpus = []
+    result = suite.plagiarism_check(req.text, sources, corpus)
+    _maybe_save("plagiarism", req.text, req.text, {"overall": result["overall"], "sources": len(result["sources"])}, req.save)
+    return result
+
+
+@app.post("/api/translate")
+def translate(req: TranslateRequest) -> dict:
+    result = suite.translate_local(req.text, req.source, req.target)
+    _maybe_save("translate", req.text, result["translation"], {"source": req.source, "target": req.target}, req.save)
+    return result
+
+
+# ----------------------------------------------------------------------
+# History
+# ----------------------------------------------------------------------
+
+
+@app.get("/api/history")
+def list_history(limit: int = 30, offset: int = 0, kind: str | None = None, q: str | None = None) -> dict:
+    return {"items": history.list_runs(limit=limit, offset=offset, kind=kind, q=q), "counts": history.counts_by_kind()}
+
+
+@app.get("/api/history/export")
+def export_history() -> dict:
+    return {"items": history.export_runs()}
+
+
+@app.get("/api/history/{run_id}")
+def get_history(run_id: int) -> dict:
+    item = history.get_run(run_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return item
+
+
+@app.delete("/api/history/{run_id}")
+def delete_history(run_id: int) -> dict:
+    if not history.delete_run(run_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {"ok": True}
+
+
+@app.delete("/api/history")
+def clear_history() -> dict:
+    return {"deleted": history.clear_runs()}
+
+
+# ----------------------------------------------------------------------
+# Static SPA
+# ----------------------------------------------------------------------
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def root() -> FileResponse:
+    index = STATIC_DIR / "index.html"
+    if index.exists():
+        return FileResponse(index)
+    return JSONResponse({"service": "HumanForge", "version": VERSION})
+
+
+@app.get("/{full_path:path}")
+def spa_fallback(full_path: str, request: Request):
+    if full_path.startswith("api/") or full_path.startswith("static/"):
+        raise HTTPException(status_code=404, detail="Not found")
+    index = STATIC_DIR / "index.html"
+    if index.exists():
+        return FileResponse(index)
+    raise HTTPException(status_code=404, detail="Not found")

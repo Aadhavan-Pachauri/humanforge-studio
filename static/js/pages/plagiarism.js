@@ -1,0 +1,52 @@
+(function () {
+  const { $, $$, HF } = window;
+  HF.pages.plagiarism = async (view) => {
+    view.innerHTML = `
+      <section class="card">
+        <div class="card-head"><div><h2>Plagiarism Checker</h2><p class="muted" style="margin:0">Five-word overlap against sources you provide — plus your own HumanForge history when enabled.</p></div><span class="pill pill-blue">LOCAL CORPUS</span></div>
+        <div class="field"><label for="plIn" data-tip-title="Text to check" data-tip="The document you want to verify. Longer text gives more reliable percentages.">Text to check</label>
+          <textarea id="plIn" rows="7" placeholder="Paste the text you want to check…"></textarea></div>
+        <div id="plSources"></div>
+        <div class="row" style="margin:10px 0"><button class="btn btn-sm btn-ghost" id="plAdd" type="button">+ Add source document</button>
+          <label class="row muted small"><input type="checkbox" id="plHistory" checked> Also compare against my local history</label></div>
+        <div class="row" style="justify-content:flex-end"><button class="btn btn-primary" id="plRun" type="button" style="padding:12px 22px">Check similarity ⧉</button></div>
+      </section>
+      <section id="plResults" style="margin-top:var(--gap)">${HF.emptyState("Nothing checked yet", "Add at least one source (or rely on local history) and run the checker.")}</section>`;
+    const srcRoot = $("#plSources", view);
+    let counter = 0;
+    function addSource(title = "", text = "") {
+      counter++;
+      const wrap = document.createElement("div");
+      wrap.className = "card";
+      wrap.style.marginBottom = "12px"; wrap.style.padding = "14px";
+      wrap.innerHTML = `<div class="space-between" style="margin-bottom:8px"><strong>Source ${counter}</strong><button class="btn btn-sm btn-danger" type="button" data-remove>Remove</button></div>
+        <div class="field"><label>Title</label><input type="text" data-src-title value="${HF.esc(title)}" placeholder="e.g. Lecture notes, Week 3"></div>
+        <div class="field" style="margin:0"><label>Source text</label><textarea rows="4" data-src-text placeholder="Paste the comparison document…">${HF.esc(text)}</textarea></div>`;
+      wrap.querySelector("[data-remove]").addEventListener("click", () => wrap.remove());
+      srcRoot.appendChild(wrap);
+    }
+    addSource("Sample reference paragraph", "The committee decided that libraries remain essential public spaces because they provide quiet study areas, free internet access, and support for local communities. Reading programmes for children were also praised for building early literacy skills across the region.");
+    $("#plAdd", view)?.addEventListener("click", () => addSource());
+    $("#plRun", view)?.addEventListener("click", async (ev) => {
+      const text = $("#plIn", view).value.trim();
+      if (text.length < 20) { HF.toast("Paste at least a few sentences to check."); return; }
+      const sources = $$("#plSources [data-src-text]", view).map((ta, i) => {
+        const card = ta.closest(".card");
+        return { title: card.querySelector("[data-src-title]").value || `Source ${i + 1}`, text: ta.value.trim(), url: "" };
+      }).filter((s) => s.text);
+      HF.setLoading(ev.currentTarget, true, "Comparing…");
+      try {
+        const res = await HF.api("/api/plagiarism", { method: "POST", body: { text, sources, include_history: $("#plHistory", view).checked } });
+        const level = res.overall >= 50 ? "pill-bad" : res.overall >= 20 ? "pill-warn" : "pill-ok";
+        $("#plResults", view).innerHTML = `
+          <div class="grid grid-3">
+            <div class="card"><div class="gauge-wrap">${HF.ring(res.overall / 100, "SIMILARITY", "%")}<div><div class="stat-label">Highest source similarity</div><strong>${res.overall}%</strong><p class="muted small">Five-gram overlap. Common phrases and quotes inflate this — always inspect matches.</p></div></div></div>
+            <div class="card"><h3>Sources ranked</h3>${res.sources.length ? res.sources.map((s) => `<div class="space-between" style="padding:8px 0;border-bottom:1px solid var(--line)"><span>${HF.esc(s.title)}</span><span class="pill ${s.score >= 50 ? "pill-bad" : s.score >= 20 ? "pill-warn" : "pill-ok"}">${s.score}%</span></div>${HF.bar(s.score / 100)}`).join("") : `<p class="muted">No overlapping sources found.</p>`}</div>
+            <div class="card"><h3>Verdict</h3><span class="pill ${level}">${res.overall >= 50 ? "High overlap — review carefully" : res.overall >= 20 ? "Moderate overlap" : "Low overlap"}</span><p class="muted small" style="margin-top:12px">Matches found: <strong>${res.matches.length}</strong>. Proper quotations with citations are not plagiarism; unattributed copying is.</p></div>
+          </div>
+          <div class="card" style="margin-top:var(--gap)"><h3>Matched sentences</h3>${res.matches.length ? res.matches.map((m) => `<div class="issue-card"><div class="space-between"><strong>${HF.esc(m.source)}</strong><span class="pill">confidence ${Math.round(m.confidence * 100)}%</span></div><p style="margin:8px 0 0">“${HF.esc(m.sentence)}”</p></div>`).join("") : `<p class="muted">No sentence-level matches. Similarity may still exist at phrase level — see the source scores.</p>`}</div>`;
+      } catch (e) { HF.toast(e.message, "error"); }
+      finally { HF.setLoading(ev.currentTarget, false); }
+    });
+  };
+})();

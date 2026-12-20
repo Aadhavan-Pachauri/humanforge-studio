@@ -1,0 +1,192 @@
+"""Shared lazy-loading utilities for the neural engines.
+
+Nothing in this module is imported at process start: torch/transformers are
+only touched when a real model is actually requested.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.core import settings_store
+from app.models import manager
+
+from .base import ModelNotReady
+
+_DTYPE_NOTE = "Install the neural runtime with ./run.sh --download-models"
+
+
+def require_torch():
+    try:
+        import torch  # noqa: F401
+
+        return torch
+    except Exception as exc:  # noqa: BLE001
+        raise ModelNotReady(
+            "PyTorch is not installed in this environment.", _DTYPE_NOTE
+        ) from exc
+
+
+def snapshot_path(key: str) -> Path:
+    spec = manager.get_spec(key)
+    base = manager.repo_cache_path(spec.repo) / "snapshots"
+    if base.is_dir():
+        candidates = sorted(base.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        for snap in candidates:
+            if (snap / "config.json").exists():
+                return snap
+    raise ModelNotReady(
+        f"{spec.name} is not downloaded yet ({spec.repo}).",
+        "Run ./run.sh --download-models, or open the Models page.",
+    )
+
+
+def gpu_mode() -> str:
+    return os.environ.get("HUMANFORGE_GPU_MODE") or str(
+        settings_store.get_value("models.gpu_mode", "dedicated")
+    )
+
+
+def pick_device(gpu_index: int = 0) -> str:
+    torch = require_torch()
+    if torch.cuda.is_available():
+        count = torch.cuda.device_count()
+        return f"cuda:{min(gpu_index, count - 1)}"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def quantization_config():
+    """4-bit NF4 with double quantisation, only on CUDA."""
+    torch = require_torch()
+    if not torch.cuda.is_available():
+        return None
+    try:
+        from transformers import BitsAndBytesConfig
+    except Exception:
+        return None
+    try:
+        import bitsandbytes  # noqa: F401
+    except Exception:
+        return None
+    return BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_compute_dtype=torch.float16,
+    )
+
+
+def load_dtype():
+    torch = require_torch()
+    if torch.cuda.is_available():
+        return torch.float16  # T4 has no native bfloat16
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return torch.float16
+    return torch.float32
+
+
+@dataclass
+class CausalLMHandle:
+    model: Any
+    tokenizer: Any
+    device: str
+    repo: str
+
+    @property
+    def name(self) -> str:
+        return self.repo.split("/")[-1]
+
+
+def load_causal_lm(key: str = "humanizer", gpu_index: int = 0) -> CausalLMHandle:
+    torch = require_torch()
+    path = snapshot_path(key)
+    spec = manager.get_spec(key)
+    try:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+    except Exception as exc:  # noqa: BLE001
+        raise ModelNotReady("transformers is not installed.", _DTYPE_NOTE) from exc
+
+    tokenizer = AutoTokenizer.from_pretrained(str(path), trust_remote_code=bool(spec.spec.get("trust_remote_code")))
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    kwargs: dict[str, Any] = {
+        "torch_dtype": load_dtype(),
+        "low_cpu_mem_usage": True,
+        "trust_remote_code": bool(spec.spec.get("trust_remote_code")),
+    }
+    quant = quantization_config()
+    if quant is not None:
+        kwargs["quantization_config"] = quant
+        kwargs.pop("torch_dtype", None)
+
+    if torch.cuda.is_available():
+        if gpu_mode() == "split":
+            count = torch.cuda.device_count()
+            if count >= 2:
+                kwargs["device_map"] = "auto"
+                kwargs["max_memory"] = {0: "14GiB", 1: "14GiB", "cpu": "24GiB"}
+            else:
+                kwargs["device_map"] = "cuda:0"
+        else:
+            kwargs["device_map"] = pick_device(gpu_index)
+    else:
+        kwargs["device_map"] = pick_device(0) if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
+
+    model = AutoModelForCausalLM.from_pretrained(str(path), **kwargs)
+    model.eval()
+    device = str(model.device) if not hasattr(model, "hf_device_map") else str(pick_device(gpu_index))
+    return CausalLMHandle(model=model, tokenizer=tokenizer, device=device, repo=spec.repo)
+
+
+def input_device(model: Any) -> Any:
+    try:
+        return model.get_input_embeddings().weight.device
+    except Exception:
+        return getattr(model, "device", "cpu")
+
+
+def generate_chat(
+    handle: CausalLMHandle,
+    messages: list[dict],
+    *,
+    max_new_tokens: int = 512,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.08,
+) -> str:
+    torch = require_torch()
+    tok, model = handle.tokenizer, handle.model
+    if getattr(tok, "chat_template", None):
+        prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    else:
+        prompt = "\n\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages) + "\n\nASSISTANT:"
+    inputs = tok(prompt, return_tensors="pt", truncation=True, max_length=24576)
+    inputs = {k: v.to(input_device(model)) for k, v in inputs.items()}
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": temperature > 0,
+        "temperature": max(0.01, temperature),
+        "top_p": top_p,
+        "repetition_penalty": repetition_penalty,
+        "pad_token_id": tok.pad_token_id or tok.eos_token_id,
+    }
+    with torch.inference_mode():
+        out = model.generate(**inputs, **gen_kwargs)
+    new_tokens = out[0][inputs["input_ids"].shape[-1]:]
+    return tok.decode(new_tokens, skip_special_tokens=True).strip()
+
+
+def free_memory() -> None:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass

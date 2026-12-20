@@ -1,0 +1,11 @@
+# Neural runtime. Install with:  ./run.sh --download-models
+# (on a CUDA host; the core app runs without these in demo mode)
+torch>=2.3
+transformers>=4.44,<5.0
+accelerate>=0.33
+bitsandbytes>=0.43 ; sys_platform == "linux"
+huggingface_hub>=0.24
+safetensors>=0.4
+sentencepiece>=0.2
+# Optional: embedding-based meaning preservation (falls back to difflib).
+# sentence-transformers>=3.0

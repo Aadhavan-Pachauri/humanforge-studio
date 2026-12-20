@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+
+# Runtime data
+data/*
+!data/.gitkeep
+models-cache/
+*.log
+
+# Env / secrets
+.env
+.env.local
+hf_token.txt
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

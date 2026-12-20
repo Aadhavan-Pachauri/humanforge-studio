@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------
+# HumanForge model registry
+# Every model is downloaded on demand; nothing ships with the repository.
+# Override any id with the matching HUMANFORGE_* environment variable.
+# ---------------------------------------------------------------------------
+
+humanizer:
+  id: mistralai/Mistral-Nemo-Instruct-2407
+  params_b: 12.2
+  architecture: Mistral
+  role: generator
+  quantization: nf4
+  dtype: float16
+  size_gb: 7.6          # VRAM after 4-bit NF4 quantization
+  download_gb: 24.5    # fp16 checkpoint stored in the HF cache
+  max_context: 128000
+  license: Apache-2.0
+  trust_remote_code: false
+  notes: >
+    12B-class instruction model. Loaded in 4-bit NF4 (double quant) so it fits
+    comfortably on one T4, or shards across two with device_map="auto".
+
+detector:
+  # Fast, calibrated token/sentence classifier. Produces the underlined spans.
+  id: desklib/ai-text-detector-v1.01
+  role: discriminator
+  backend: classifier          # classifier | llm
+  architecture: DeBERTa-v3
+  size_gb: 0.9
+  max_tokens: 512
+  stride: 128
+  license: see model card
+  trust_remote_code: false
+  notes: >
+    Sequence classifier fine-tuned for AI-text detection. Sliding-window
+    inference maps token probabilities back onto sentences.
+
+  # Optional spec-faithful alternative: a second 12B Q4 model acting as an
+  # LLM judge on GPU 1. Enable with detector.backend: llm in settings.
+  llm_judge:
+    id: mistralai/Mistral-Nemo-Instruct-2407
+    params_b: 12.2
+    quantization: nf4
+    size_gb: 7.6
+    max_context: 32768
+    license: Apache-2.0
+
+meaning:
+  # Optional embedding model for semantic similarity. Without it HumanForge
+  # uses a dependency-free difflib + entity-preservation score.
+  id: sentence-transformers/all-MiniLM-L6-v2
+  optional: true
+  size_gb: 0.09
