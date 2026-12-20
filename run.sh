@@ -94,7 +94,7 @@ fi
 mkdir -p data
 
 if [[ "$KAGGLE" == "1" ]]; then
-  exec "$ROOT/scripts/kaggle.sh"
+  exec bash "$ROOT/scripts/kaggle.sh"
 fi
 
 export HUMANFORGE_GPU_MODE="$GPU_MODE"
