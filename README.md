@@ -34,6 +34,7 @@ First launch opens a 4-step **setup wizard** (engine mode, dual-GPU allocation, 
 | **Plagiarism Checker** | 5-gram overlap vs pasted sources and your local history corpus, matched sentences |
 | **Citation Generator** | APA, MLA, Chicago, IEEE, Vancouver + accumulating bibliography |
 | **Translator** | EN ↔ ES/FR/DE locally with honest coverage %, browser text-to-speech |
+| **Document Studio** | Canva-style canvas for PDFs: extract every text box + formatting signature, lock style groups in the formatting vault, humanize each box, export PDF/TXT with formatting restored (+ optional background remover) |
 | **History** | Every run in local SQLite: search, restore, export JSON |
 
 Navigation is Kaggle-clean (sidebar sections, status pills, model/GPU registry); editors are QuillBot-style dual panes. **Every setting in the app explains itself** — rest your pointer on any control for 3 seconds (configurable 0.5–6 s) and a plain-English tooltip appears.
@@ -59,8 +60,11 @@ This is **inference-time adversarial search** — a GAN-style deployment loop wi
 - **Discriminator:** DeBERTa AI-text classifier with sliding-window token probabilities (default), or an optional second 12B Q4 LLM judge on GPU 1.
 - **Dual T4:** `dedicated` parks one model per GPU; `split` shards the generator across both. The loader is fp16-compute (T4 has no bf16) with NF4 weights.
 - **Demo engine:** deterministic local generator + feature detector, so the full product works on a laptop with no GPU and no downloads.
+- **Dedicated small models per tool:** Flan-T5 Small (grammar), BART-large-CNN (summarizer), Flan-T5 Base (writer/"make it better" rewrite) — each engages automatically once downloaded from Models & GPUs; local engines remain fallbacks.
+- **DanZai slot:** a configurable generator slot for a Prism DanZai 4B/8B checkpoint (`HUMANFORGE_DANZAI_MODEL`); loaded with the same offload/memory budget (NF4, fp16 compute, 14 GiB/GPU caps, NVMe offload folder — see the live memory plan on the Models page).
+- **Document Studio:** PyMuPDF extraction of text boxes with formatting signatures (font/size/color/bold/italic/position), a lockable formatting vault, per-box humanizing, and PDF rebuild with formatting restored.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module maps, chunking/meaning details, and the Kaggle workflow.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module maps, chunking/meaning details, the Kaggle workflow, and [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for the REA-based feature mapping (QuillBot behaviors + HyCanvas editor surface, implemented clean-room — HyCanvas is AGPL-3.0).
 
 ## Configuration
 
@@ -84,6 +88,7 @@ FastAPI at `/api` (interactive docs at `/api/docs`):
 - `POST /api/paraphrase` · `POST /api/paraphrase/stream` (SSE)
 - `POST /api/gan` · `POST /api/gan/stream` (SSE) · `POST /api/humanize` · `POST /api/detect`
 - `POST /api/grammar` · `POST /api/summarize` · `POST /api/writer` · `POST /api/plagiarism` · `POST /api/citation` · `POST /api/translate`
+- `POST /api/document/upload` (PDF/TXT) · `GET /api/documents` · `GET /api/document/{id}` · `POST /api/document/{id}/humanize` · `POST/PATCH /api/document/{id}/boxes[/{box_id}]` · `POST /api/document/{id}/styles/lock` · `POST /api/document/{id}/export` · `POST /api/document/background-remove`
 - `GET/PUT /api/settings` · `GET /api/models` · `POST /api/models/download` · `GET /api/models/jobs/{id}`
 - `GET/DELETE /api/history` · `GET /api/system` · `GET /api/health`
 

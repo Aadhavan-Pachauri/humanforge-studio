@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from app.core.chunking import split_sentences
+from app.schemas import HumanizeOptions
 
 MODES: dict[str, dict] = {
     "standard": {"label": "Standard", "strength": 55, "temperature": 0.7, "desc": "Balanced paraphrases that keep your meaning intact."},
@@ -217,32 +218,63 @@ def summarize_text(text: str, level: str = "medium") -> dict:
         "stats": {"original_sentences": len(sentences), "summary_sentences": len(chosen), "compression": round(len(chosen) / max(1, len(sentences)), 3)},
     }
 
+def cleanup_spacing(text: str) -> str:
+    """Repair the spacing/punctuation glitches naive rewrites usually leave."""
+    out_paras: list[str] = []
+    for para in text.split("\n"):
+        p = re.sub(r"[ \t]+", " ", para)
+        p = re.sub(r"\s+([,.!?;:])", r"\1", p)
+        p = re.sub(r"^\s*[,;]\s*", "", p)
+        p = re.sub(r"([.!?])([A-Z][a-z])", r"\1 \2", p)
+        p = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), p)
+        if p.strip() and p.strip()[0].islower():
+            p = p.strip()[0].upper() + p.strip()[1:]
+        p = re.sub(r"\s+([.!?])", r"\1", p)
+        out_paras.append(p.strip())
+    from .mock import dedup_starters
+
+    return dedup_starters("\n".join(out_paras).strip())
+
+
 def paraphrase_local(text: str, mode: str = "standard", strength: int | None = None, seed: int = 7) -> dict:
+    """Mode-aware paraphrase built on the sentence-level demo engine.
+
+    The engine protects entities/code, rewrites whole sentences, applies
+    contractions and structural variance, then spacing is repaired — so the
+    output reads as edited prose, not swapped tokens.
+    """
+    from .mock import HeuristicHumanizer
+
     cfg = MODES.get(mode, MODES["standard"])
     effective_strength = cfg["strength"] if strength is None else strength
+    tone_map = {
+        "standard": "natural", "fluency": "natural", "formal": "professional",
+        "simple": "casual", "creative": "storytelling", "expand": "natural", "shorten": "professional",
+    }
+    readability_map = {
+        "standard": "keep", "fluency": "keep", "formal": "formal",
+        "simple": "simple", "creative": "keep", "expand": "keep", "shorten": "balanced",
+    }
+    options = HumanizeOptions(
+        tone=tone_map.get(mode, "natural"),
+        strength=effective_strength,
+        readability=readability_map.get(mode, "keep"),
+        preserve_entities=True,
+        keep_structure=True,
+        temperature=cfg["temperature"],
+        seed=seed,
+    )
+    output = HeuristicHumanizer().humanize(text, options, round_index=1)
     rng = _seeded_rng(text, mode, seed)
-    amount = max(0.1, min(1.0, effective_strength / 100))
-    formal = mode in {"formal", "academic"}
-    paras = text.split("\n\n")
-    out_paras = []
-    for para in paras:
-        working = para
-        if mode == "shorten":
-            working = _shorten(working)
-        working = _replace_synonyms(working, rng, amount * (1.0 if mode == "creative" else 0.85), formal)
-        working = _contract(working, formal)
-        if mode == "expand":
-            working = _expand(working, rng, formal)
-        if mode == "simple":
-            working = re.sub(r"\butilise\b", "use", working, flags=re.I)
-            working = re.sub(r"\butilize\b", "use", working, flags=re.I)
-            working = re.sub(r"\btherefore\b", "so", working, flags=re.I)
-        out_paras.append(working)
-    output = "\n\n".join(out_paras)
+    if mode == "expand":
+        output = _expand(output, rng, formal=False)
+    elif mode == "shorten":
+        output = _shorten(output)
+    output = cleanup_spacing(output)
+    if len(output.split()) < len(text.split()) * 0.4:
+        output = cleanup_spacing(text)
     original_words = re.findall(r"\w+", text.lower())
     output_words = re.findall(r"\w+", output.lower())
-    changed = 0
-    # token-position-free approximation: changed vocabulary share
     changed = len(set(original_words) ^ set(output_words))
     return {
         "output": output,
@@ -251,6 +283,7 @@ def paraphrase_local(text: str, mode: str = "standard", strength: int | None = N
         "strength": effective_strength,
         "word_change_estimate": changed,
         "stats": {"input_words": len(original_words), "output_words": len(output_words)},
+        "engine": "local-sentence-engine",
     }
 
 def _topic_keywords(topic: str, extra: str = "") -> list[str]:

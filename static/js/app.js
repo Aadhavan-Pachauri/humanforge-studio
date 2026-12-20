@@ -21,6 +21,7 @@
       plagiarism: ["Plagiarism Checker", "Five-gram overlap against supplied sources and your local history"],
       citation: ["Citation Generator", "APA, MLA, Chicago, IEEE and Vancouver formatting"],
       translator: ["Translator", "Local dictionary translation plus browser text-to-speech"],
+      studio: ["Document Studio", "Canva-style canvas: extract PDF text boxes, set formatting aside, humanize each box, export"],
       history: ["History", "Every run stored locally in SQLite — search, restore, export"],
       models: ["Models & GPUs", "Dual-T4 allocation, downloads and engine readiness"],
       settings: ["Settings", "Hover any control for 3 seconds to read its explanation"],

@@ -12,13 +12,13 @@ import queue
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as VERSION
 from app.config import STATIC_DIR, settings
-from app.core import history, settings_store
+from app.core import history, pdf_studio, settings_store
 from app.core.metrics import text_stats
 from app.core.system import gpu_info, torch_available
 from app.engines import registry, suite
@@ -93,6 +93,8 @@ def health() -> dict:
 def system() -> dict:
     gpus = gpu_info()
     readiness = registry.model_readiness()
+    from app.engines.neural_common import memory_plan
+
     return {
         "version": VERSION,
         "engine_mode": readiness["mode"],
@@ -104,6 +106,7 @@ def system() -> dict:
         "settings_file": str(settings.settings_file),
         "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
         "gpu_mode": str(settings_store.get_value("models.gpu_mode", "dedicated")),
+        "memory_plan": memory_plan(),
     }
 
 
@@ -295,7 +298,7 @@ def run_gan_stream(req: GanRequest) -> StreamingResponse:
 def paraphrase_stream(req: ParaphraseRequest) -> StreamingResponse:
     def producer(progress):
         progress({"type": "phase", "phase": "paraphrasing", "message": f"Applying {suite.MODES[req.mode]['label']} mode"})
-        result = suite.paraphrase_local(req.text, req.mode, req.strength, req.seed)
+        result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed)
         if req.save:
             _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode})
         progress({"type": "done", "result": result})
@@ -309,28 +312,28 @@ def paraphrase_stream(req: ParaphraseRequest) -> StreamingResponse:
 
 @app.post("/api/paraphrase")
 def paraphrase(req: ParaphraseRequest) -> dict:
-    result = suite.paraphrase_local(req.text, req.mode, req.strength, req.seed)
+    result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed)
     _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode}, req.save)
     return result
 
 
 @app.post("/api/grammar")
 def grammar(req: GrammarRequest) -> dict:
-    result = suite.grammar_check(req.text)
+    result = registry.grammar_smart(req.text)
     _maybe_save("grammar", req.text, result["corrected"], {"score": result["score"], "issues": len(result["issues"])}, req.save)
     return result
 
 
 @app.post("/api/summarize")
 def summarize(req: SummarizeRequest) -> dict:
-    result = suite.summarize_text(req.text, req.level)
+    result = registry.summarize_smart(req.text, req.level)
     _maybe_save("summarize", req.text, result["summary"], {"level": req.level}, req.save)
     return result
 
 
 @app.post("/api/writer")
 def writer(req: WriterRequest) -> dict:
-    result = suite.write_article(req.topic, req.tone, req.length, req.seed)
+    result = registry.writer_smart(req.topic, req.tone, req.length, req.seed)
     _maybe_save("writer", req.topic, result["text"], {"tone": req.tone, "length": req.length}, req.save)
     return result
 
@@ -364,6 +367,122 @@ def translate(req: TranslateRequest) -> dict:
     result = suite.translate_local(req.text, req.source, req.target)
     _maybe_save("translate", req.text, result["translation"], {"source": req.source, "target": req.target}, req.save)
     return result
+
+
+# ----------------------------------------------------------------------
+# Document Studio (PDF text boxes + formatting vault)
+# ----------------------------------------------------------------------
+
+
+@app.post("/api/document/upload")
+async def upload_document(file: UploadFile = File(...)) -> dict:  # noqa: B008
+    data = await file.read()
+    name = file.filename or "document.pdf"
+    try:
+        if name.lower().endswith(".pdf") or data[:5] == b"%PDF-":
+            doc = pdf_studio.extract_pdf(data, name)
+        elif name.lower().endswith((".txt", ".md")):
+            doc = pdf_studio.extract_text_document(data.decode("utf-8", "replace"), name)
+        else:
+            raise HTTPException(status_code=422, detail="Only PDF, TXT and Markdown documents are supported.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Could not read document: {exc}") from exc
+    return doc
+
+
+@app.get("/api/documents")
+def list_documents() -> dict:
+    return {"documents": pdf_studio.list_documents()}
+
+
+@app.get("/api/document/{doc_id}")
+def get_document(doc_id: str) -> dict:
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return doc
+
+
+@app.post("/api/document/{doc_id}/humanize")
+def humanize_document(doc_id: str, payload: dict) -> dict:
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _gan, humanizer, _det = _get_engines()
+    from app.schemas import HumanizeOptions
+
+    options = HumanizeOptions(**payload.get("options", {})) if payload.get("options") else HumanizeOptions()
+    box_ids = payload.get("box_ids") or None
+    updated = pdf_studio.humanize_document(doc, humanizer, options, box_ids)
+    _maybe_save("document", updated.get("title", "Document"), updated.get("title", ""), {"boxes": updated.get("last_humanized_boxes", 0)}, False)
+    return updated
+
+
+@app.post("/api/document/{doc_id}/boxes")
+def add_document_box(doc_id: str, payload: dict) -> dict:
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return pdf_studio.add_box(doc, payload)
+
+
+@app.patch("/api/document/{doc_id}/boxes/{box_id}")
+def patch_document_box(doc_id: str, box_id: str, payload: dict) -> dict:
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    box = pdf_studio.find_box(doc, box_id)
+    if not box:
+        raise HTTPException(status_code=404, detail="Text box not found")
+    for field in ("text", "x", "y", "w", "h", "font", "size", "color", "bold", "italic"):
+        if field in payload:
+            box[field] = payload[field]
+    box["style_key"] = pdf_studio._style_key(str(box.get("font", "")), float(box.get("size", 12)), str(box.get("color", "#000000")), bool(box.get("bold")), bool(box.get("italic")))  # noqa: SLF001
+    pdf_studio.save_document(doc)
+    return doc
+
+
+@app.post("/api/document/{doc_id}/styles/lock")
+def lock_document_style(doc_id: str, payload: dict) -> dict:
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    key = str(payload.get("key", ""))
+    locked = bool(payload.get("locked", True))
+    for style in doc.get("styles", []):
+        if style["key"] == key:
+            style["locked"] = locked
+    pdf_studio.save_document(doc)
+    return doc
+
+
+@app.post("/api/document/{doc_id}/export")
+def export_document(doc_id: str, payload: dict):
+    doc = pdf_studio.load_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    fmt = str(payload.get("format", "pdf")).lower()
+    if fmt == "txt":
+        path = pdf_studio.export_text(doc)
+        return FileResponse(path, media_type="text/plain", filename=f"{doc.get('title', 'document')}.txt")
+    path = pdf_studio.export_pdf(doc)
+    return FileResponse(path, media_type="application/pdf", filename=f"{doc.get('title', 'document')}.pdf")
+
+
+@app.post("/api/document/background-remove")
+async def remove_background(file: UploadFile = File(...)) -> Response:  # noqa: B008
+    data = await file.read()
+    try:
+        from rembg import remove  # optional dependency (requirements-models)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Background removal needs the optional rembg runtime. Install it with: pip install rembg (see requirements-models.txt).",
+        ) from exc
+    out = remove(data)
+    return Response(content=out, media_type="image/png")
 
 
 # ----------------------------------------------------------------------

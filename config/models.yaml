@@ -51,3 +51,66 @@ meaning:
   id: sentence-transformers/all-MiniLM-L6-v2
   optional: true
   size_gb: 0.09
+
+# ---------------------------------------------------------------------------
+# Dedicated small models — one per tool, so grammar/summarizing/writing do not
+# have to borrow the 12B. All run locally; the demo engines remain fallbacks.
+# Override any id with HUMANFORGE_<KEY>_MODEL (e.g. HUMANFORGE_DANZAI_MODEL).
+# ---------------------------------------------------------------------------
+
+grammar:
+  id: google/flan-t5-small
+  role: grammar-correction
+  backend: seq2seq
+  params_b: 0.08
+  size_gb: 0.3
+  download_gb: 0.3
+  license: Apache-2.0
+  notes: >
+    80M instruction-tuned seq2seq used prompt-style for grammar correction.
+    Runs on CPU comfortably; GPU offload optional.
+
+summarizer:
+  id: facebook/bart-large-cnn
+  role: summarization
+  backend: seq2seq
+  params_b: 0.4
+  size_gb: 1.6
+  download_gb: 1.6
+  license: Apache-2.0
+  max_tokens: 1024
+  notes: >
+    BART fine-tuned on CNN/DailyMail. Long documents are summarized
+    chunk-by-chunk at sentence boundaries, then combined.
+
+writer:
+  id: google/flan-t5-base
+  role: writing
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 1.0
+  download_gb: 1.0
+  license: Apache-2.0
+  notes: >
+    Grammarly-style "make it better" rewriter plus structured drafting.
+    For book-length generation use the 12B humanizer instead.
+
+danzai:
+  # DanZai by Prism LLM (4B/8B) is not publicly downloadable as of this
+  # release, so this slot is intentionally configurable: point
+  # HUMANFORGE_DANZAI_MODEL at your own checkpoint repo to activate it.
+  # Until then the 12B Mistral-Nemo above remains the generator.
+  id: prism/danzai-8b
+  role: generator
+  backend: causal-lm
+  params_b: 8.0
+  quantization: nf4
+  size_gb: 5.2
+  download_gb: 16.0
+  optional: true
+  private: true
+  license: see checkpoint
+  notes: >
+    Optional Prism DanZai 8B generator slot. Private checkpoint: set
+    HUMANFORGE_DANZAI_MODEL to your repo id. Loaded with the same offloading
+    and VRAM budgeting as the 12B (device_map auto, NF4, fp16 compute).

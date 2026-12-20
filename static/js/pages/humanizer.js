@@ -4,7 +4,7 @@
     const vals = HF.settings?.values || {};
     const tone = vals["generation.tone"] || "natural";
     view.innerHTML = `
-      <section class="card" style="border-color:rgba(139,124,255,.45)">
+      <section class="card" style="border-color:rgba(217,164,65,.45)">
         <div class="card-head"><div><h2>Humanizer Lab — adversarial GAN loop</h2><p class="muted" style="margin:0">Generator (12B Q4) rewrites → discriminator scores &amp; underlines → meaning judge accepts or rejects. Every round is inspectable below.</p></div><span class="pill pill-blue">2× T4 READY</span></div>
         <div class="grid grid-3">
           <div class="field"><label for="hzTone" data-tip-title="Voice" data-tip="Overall voice for the rewrite. Natural preserves your register; Academic/Formal steer vocabulary and rhythm.">Voice</label>

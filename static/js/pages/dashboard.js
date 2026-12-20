@@ -10,6 +10,7 @@
     ["plagiarism", "⧉", "Plagiarism Checker", "Five-gram overlap against sources you paste and your own local history."],
     ["citation", "❝", "Citation Generator", "APA, MLA, Chicago, IEEE and Vancouver bibliographies in seconds."],
     ["translator", "文", "Translator", "English ↔ Spanish, French and German locally, plus text-to-speech."],
+    ["studio", "▣", "Document Studio", "PDF text-box extraction on a Canva-style canvas. Set formatting aside, humanize each box, export with formatting restored."],
   ];
   HF.pages.dashboard = async (view) => {
     let health = {}, models = { models: [] }, hist = { items: [], counts: {} };

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.config import settings
 from app.core import settings_store
 from app.models import manager
 
@@ -126,6 +127,9 @@ def load_causal_lm(key: str = "humanizer", gpu_index: int = 0) -> CausalLMHandle
         kwargs.pop("torch_dtype", None)
 
     if torch.cuda.is_available():
+        offload_dir = settings.data_dir / "offload"
+        offload_dir.mkdir(parents=True, exist_ok=True)
+        kwargs["offload_folder"] = str(offload_dir)
         if gpu_mode() == "split":
             count = torch.cuda.device_count()
             if count >= 2:
@@ -133,8 +137,10 @@ def load_causal_lm(key: str = "humanizer", gpu_index: int = 0) -> CausalLMHandle
                 kwargs["max_memory"] = {0: "14GiB", 1: "14GiB", "cpu": "24GiB"}
             else:
                 kwargs["device_map"] = "cuda:0"
+                kwargs["max_memory"] = {0: "14GiB", "cpu": "24GiB"}
         else:
             kwargs["device_map"] = pick_device(gpu_index)
+            kwargs["max_memory"] = {gpu_index: "14GiB", "cpu": "24GiB"}
     else:
         kwargs["device_map"] = pick_device(0) if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
 
@@ -180,6 +186,74 @@ def generate_chat(
         out = model.generate(**inputs, **gen_kwargs)
     new_tokens = out[0][inputs["input_ids"].shape[-1]:]
     return tok.decode(new_tokens, skip_special_tokens=True).strip()
+
+
+def load_seq2seq(key: str, gpu_index: int = 0):
+    """Load a small seq2seq model (grammar/summarizer/writer) with offloading."""
+    torch = require_torch()
+    path = snapshot_path(key)
+    spec = manager.get_spec(key)
+    try:
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+    except Exception as exc:  # noqa: BLE001
+        raise ModelNotReady("transformers is not installed.", _DTYPE_NOTE) from exc
+    tokenizer = AutoTokenizer.from_pretrained(str(path), trust_remote_code=bool(spec.spec.get("trust_remote_code")))
+    kwargs: dict[str, Any] = {
+        "torch_dtype": load_dtype(),
+        "low_cpu_mem_usage": True,
+        "trust_remote_code": bool(spec.spec.get("trust_remote_code")),
+    }
+    if torch.cuda.is_available():
+        offload_dir = settings.data_dir / "offload"
+        offload_dir.mkdir(parents=True, exist_ok=True)
+        kwargs["offload_folder"] = str(offload_dir)
+        kwargs["device_map"] = pick_device(gpu_index)
+        kwargs["max_memory"] = {gpu_index: "14GiB", "cpu": "24GiB"}
+    model = AutoModelForSeq2SeqLM.from_pretrained(str(path), **kwargs)
+    model.eval()
+    return CausalLMHandle(model=model, tokenizer=tokenizer, device=str(pick_device(gpu_index)), repo=spec.repo)
+
+
+def generate_seq2seq(handle: CausalLMHandle, text: str, *, max_new_tokens: int = 512, min_new_tokens: int = 0) -> str:
+    torch = require_torch()
+    tok, model = handle.tokenizer, handle.model
+    inputs = tok(text, return_tensors="pt", truncation=True, max_length=1024)
+    inputs = {k: v.to(input_device(model)) for k, v in inputs.items()}
+    kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "min_new_tokens": min_new_tokens,
+        "early_stopping": True,
+        "pad_token_id": tok.pad_token_id or tok.eos_token_id,
+    }
+    with torch.inference_mode():
+        out = model.generate(**inputs, **kwargs)
+    return tok.decode(out[0], skip_special_tokens=True).strip()
+
+
+def memory_plan() -> dict:
+    """Declarative VRAM/RAM budget for the dual-T4 deployment (no torch needed)."""
+    mode = gpu_mode()
+    return {
+        "gpu_mode": mode,
+        "offload_folder": str(settings.data_dir / "offload"),
+        "allocations": (
+            [
+                {"gpu": 0, "model": "humanizer (12B Q4)", "budget_gib": 14, "role": "generator shard"},
+                {"gpu": 1, "model": "humanizer (12B Q4) + detector", "budget_gib": 14, "role": "generator shard + discriminator"},
+            ]
+            if mode == "split"
+            else [
+                {"gpu": 0, "model": "humanizer or DanZai 8B (Q4)", "budget_gib": 14, "role": "generator"},
+                {"gpu": 1, "model": "detector / LLM judge + small seq2seq models", "budget_gib": 9, "role": "discriminator + tools"},
+            ]
+        ),
+        "cpu_ram_cap_gib": 24,
+        "notes": [
+            "Weights load in NF4 with fp16 compute (T4 has no bf16).",
+            "Excess layers offload to the data/offload folder on NVMe, never swap.",
+            "Small seq2seq tool models (<=0.4B) fit on GPU 1 alongside the detector, or on CPU.",
+        ],
+    }
 
 
 def free_memory() -> None:

@@ -184,6 +184,7 @@ class HeuristicDetector(DetectorEngine):
 
 _REWRITES: list[tuple[re.Pattern[str], list[str]]] = [
     (re.compile(r"\bdelve into\b", re.I), ["dig into", "get into", "look closely at"]),
+    (re.compile(r"\bdelves into\b", re.I), ["digs into", "gets into", "looks closely at"]),
     (re.compile(r"\bdelve\b", re.I), ["dig", "explore", "examine"]),
     (re.compile(r"\brich tapestry\b", re.I), ["mix", "messy weave", "jumble"]),
     (re.compile(r"\btapestry\b", re.I), ["mix", "weave", "mosaic"]),
@@ -200,7 +201,8 @@ _REWRITES: list[tuple[re.Pattern[str], list[str]]] = [
     (re.compile(r"\bmultifaceted\b", re.I), ["many-sided", "layered", "complicated"]),
     (re.compile(r"\bpivotal\b", re.I), ["central", "key", "load-bearing"]),
     (re.compile(r"\bintricate\b", re.I), ["detailed", "fiddly", "fine-grained"]),
-    (re.compile(r"\bseamless(ly)?\b", re.I), ["smooth", "without friction"]),
+    (re.compile(r"\bseamless(ly)?\b", re.I), ["smooth", "effortless"]),
+    (re.compile(r"\bleverages\b", re.I), ["uses", "draws on", "harnesses"]),
     (re.compile(r"\bleverage\b", re.I), ["use", "draw on", "put to work"]),
     (re.compile(r"\butilize\b", re.I), ["use", "work with"]),
     (re.compile(r"\bmyriad of\b", re.I), ["many", "a pile of"]),
@@ -297,6 +299,43 @@ def _match_form(replacement: str, matched: str) -> str:
     if low.endswith("s") and not low.endswith("ss") and not replacement.endswith("s"):
         return replacement + "s"
     return replacement
+
+
+_STARTER_RE = re.compile(
+    r"(?:Also|Moreover|Furthermore|Additionally|And|So|Notably|Beyond that|On top of that|"
+    r"Worth saying:|One thing matters here:|One detail:|It'?s worth noting that|"
+    r"It is (?:important|worth) to note that|It'?s important to note that)[,:]?\s+",
+    re.I,
+)
+
+
+def dedup_starters(text: str) -> str:
+    """Remove stacked discourse starters ('Also Worth saying:', 'Notably, Beyond that,')."""
+    starts = [0] + [m.end() for m in re.finditer(r"[.!?]\s+", text)]
+    out = text
+    for start in reversed(starts):
+        segment = out[start:]
+        first = _STARTER_RE.match(segment)
+        if not first:
+            continue
+        rest = segment[first.end():]
+        if _STARTER_RE.match(rest):
+            out = out[:start] + rest
+    return out
+
+
+def _cleanup_spacing(text: str) -> str:
+    """Collapse stray spaces and repair punctuation spacing after rewrites."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        p = re.sub(r"[ \t]+", " ", line)
+        p = re.sub(r"\s+([,.!?;:])", r"\1", p)
+        p = re.sub(r"^\s*[,;]\s*", "", p)
+        p = re.sub(r"([.!?])([A-Za-z])", r"\1 \2", p)
+        p = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), p)
+        p = re.sub(r"(^|[.!?]\s+)(And|Also|So),\s+", r"\1\2 ", p)
+        lines.append(p.strip())
+    return dedup_starters("\n".join(lines).strip())
 
 
 def _protect(text: str) -> tuple[str, dict[str, str]]:
@@ -419,6 +458,7 @@ class HeuristicHumanizer(HumanizerEngine):
             joined = _restore(joined, keep)
             out_paragraphs.append(joined)
         result = "".join(out_paragraphs).strip()
+        result = _cleanup_spacing(result)
         # never return something meaningfully shorter through over-editing
         if len(result.split()) < len(text.split()) * 0.55:
             return text

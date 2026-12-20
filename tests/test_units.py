@@ -54,3 +54,49 @@ def test_writer_sections():
     headings = [s["heading"] for s in out["sections"]]
     assert "Introduction" in headings and "Conclusion" in headings
     assert out["words"] > 40
+
+
+def test_paraphrase_output_is_clean_prose():
+    text = (
+        "Moreover, it is important to note that this report delves into a rich tapestry of data. "
+        "Furthermore, the robust paradigm leverages cutting-edge solutions to foster seamless synergy."
+    )
+    for mode in ["standard", "formal", "creative"]:
+        out = suite.paraphrase_local(text, mode)["output"]
+        assert "  " not in out
+        assert " ," not in out and " ." not in out
+        assert "{s}" not in out and "{y}" not in out
+        assert "Also Worth" not in out and "Notably, Beyond" not in out
+        assert "Moreover, it is important" not in out or mode == "standard"
+
+
+def test_pdf_studio_roundtrip():
+    import fitz
+
+    from app.core import pdf_studio
+    from app.engines.registry import LazyHumanizer
+    from app.schemas import HumanizeOptions
+
+    src = fitz.open()
+    page = src.new_page(width=595, height=842)
+    page.insert_text((56, 80), "Moreover, this robust report delves into data.", fontsize=18, fontname="hebo")
+    page.insert_text((56, 140), "Furthermore, seamless synergy underscores transformative outcomes.", fontsize=12, fontname="tiro")
+    doc = pdf_studio.extract_pdf(src.tobytes(), "roundtrip.pdf")
+    boxes = [b for p in doc["pages"] for b in p["boxes"]]
+    assert len(boxes) == 2
+    assert boxes[0]["bold"] is True and boxes[0]["size"] == 18.0
+    assert len(doc["styles"]) == 2
+
+    # Lock the heading style: it must be set aside untouched.
+    doc["styles"][0]["locked"] = True
+    locked_key = doc["styles"][0]["key"]
+    updated = pdf_studio.humanize_document(doc, LazyHumanizer("mock"), HumanizeOptions(strength=80))
+    for page in updated["pages"]:
+        for box in page["boxes"]:
+            if box["style_key"] == locked_key:
+                assert box["humanized"] is False
+    exported = pdf_studio.export_pdf(updated)
+    assert exported.exists() and exported.stat().st_size > 200
+    reopened = fitz.open(str(exported))
+    text = "".join(p.get_text() for p in reopened)
+    assert text.strip()

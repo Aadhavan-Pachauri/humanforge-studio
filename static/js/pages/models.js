@@ -33,6 +33,7 @@
 
       <section class="grid grid-2" style="margin-top:var(--gap)">
         <div class="card"><h3>Dual-T4 deployment notes</h3>
+          <div id="mdMemoryPlan" class="muted small">Loading memory plan…</div>
           <div class="code">nvidia-smi --query-gpu=index,name,memory.total --format=csv
 # Two T4s (16 GB each) look like:
 # 0, Tesla T4, 15360 MiB
@@ -79,6 +80,22 @@
       } catch (e) { HF.toast(e.message + (e.hint ? ` — ${e.hint}` : ""), "error"); }
       finally { HF.setLoading(ev.currentTarget, false); }
     });
+    try {
+      const sys = await HF.api("/api/system");
+      const plan = sys.memory_plan;
+      const tools = sys.readiness?.tools || {};
+      const planEl = $("#mdMemoryPlan", view);
+      if (planEl && plan) {
+        planEl.innerHTML = `
+          <p><strong>Memory plan (${HF.esc(plan.gpu_mode)})</strong> · CPU RAM cap ${plan.cpu_ram_cap_gib} GiB · offload: <span class="kbd">${HF.esc(plan.offload_folder)}</span></p>
+          ${plan.allocations.map((a) => `<div class="space-between" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>GPU ${a.gpu} — ${HF.esc(a.model)}</span><span class="pill pill-blue">${a.budget_gib} GiB · ${HF.esc(a.role)}</span></div>`).join("")}
+          <div class="stat-label" style="margin:14px 0 6px">Dedicated per-tool models</div>
+          <div class="chip-row">${Object.entries(tools).map(([k, v]) => `<span class="chip" data-tip-title="${HF.esc(k)} model" data-tip="${HF.esc(v.repo || "")} — ${v.downloaded ? "downloaded, neural engine engaged" : "not downloaded; local engine in use"}">${HF.esc(k)}: ${v.downloaded ? "ready ✓" : "local"}</span>`).join("")}</div>
+          <ul class="muted tiny" style="margin:10px 0 0">${plan.notes.map((n) => `<li>${HF.esc(n)}</li>`).join("")}</ul>`;
+      } else if (planEl) {
+        planEl.textContent = "Memory plan unavailable.";
+      }
+    } catch {}
     try {
       const jobs = await HF.api("/api/models/jobs");
       if (jobs.jobs?.length) {

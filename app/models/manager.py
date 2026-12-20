@@ -19,6 +19,10 @@ _DISPLAY = {
     "detector": "DeBERTa AI-text detector",
     "detector.llm_judge": "Mistral Nemo 12B judge",
     "meaning": "MiniLM meaning encoder",
+    "grammar": "Flan-T5 Small · grammar",
+    "summarizer": "BART-large · summarizer",
+    "writer": "Flan-T5 Base · writer",
+    "danzai": "DanZai 8B · Prism (configurable)",
 }
 
 
