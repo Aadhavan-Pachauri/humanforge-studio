@@ -146,6 +146,10 @@ export HUMANFORGE_WRITER_ORIGIN="http://127.0.0.1:8787"
 export HUMANFORGE_DESIGN_ORIGIN="http://127.0.0.1:8005"
 export HUMANFORGE_GATEWAY_PORT=8790
 
+# The HyCanvas build above runs inside its checkout. Return to the project
+# root before importing the `app` package for the writing API and gateway.
+cd "$ROOT"
+
 PIDS=()
 FOREGROUND="${HUMANFORGE_KAGGLE_FOREGROUND:-0}"
 PIDFILE="$ROOT/logs/pids"
@@ -178,10 +182,10 @@ start_bg() {
 
 # The writing API and gateway bind to loopback only. The tunnel is the only
 # public path, and every gateway route requires Basic Auth.
-start_bg writer env HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 \
-  "$PYBIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8787
+start_bg writer env HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 PYTHONPATH="$ROOT" \
+  "$PYBIN" -m uvicorn app.main:app --app-dir "$ROOT" --host 127.0.0.1 --port 8787
 WRITER_PID="$LAST_PID"
-start_bg gateway "$PYBIN" -m app.gateway
+start_bg gateway env PYTHONPATH="$ROOT" "$PYBIN" -m app.gateway
 GATEWAY_PID="$LAST_PID"
 
 writer_healthy() { curl -fsS --max-time 2 http://127.0.0.1:8787/api/health >/dev/null 2>&1; }
