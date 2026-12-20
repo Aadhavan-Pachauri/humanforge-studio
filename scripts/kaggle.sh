@@ -164,13 +164,15 @@ trap cleanup EXIT INT TERM
 # In detached mode (default), nohup keeps services alive after the notebook
 # cell returns, so its buffered output is actually shown. Stop them with
 # scripts/kaggle-stop.sh or HUMANFORGE_KAGGLE_FOREGROUND=1 to supervise here.
+LAST_PID=""
 start_bg() {
   local name="$1"; shift
   if [[ "$FOREGROUND" == "1" ]]; then
-    "$@" >> "$ROOT/logs/$name.log" 2>&1 & PIDS+=("$!")
+    "$@" >> "$ROOT/logs/$name.log" 2>&1 & LAST_PID=$!
+    PIDS+=("$LAST_PID")
   else
-    nohup "$@" >> "$ROOT/logs/$name.log" 2>&1 &
-    echo "$!" >> "$PIDFILE"
+    nohup "$@" >> "$ROOT/logs/$name.log" 2>&1 & LAST_PID=$!
+    echo "$LAST_PID" >> "$PIDFILE"
   fi
 }
 
@@ -178,13 +180,38 @@ start_bg() {
 # public path, and every gateway route requires Basic Auth.
 start_bg writer env HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 \
   "$PYBIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8787
+WRITER_PID="$LAST_PID"
 start_bg gateway "$PYBIN" -m app.gateway
+GATEWAY_PID="$LAST_PID"
 
-for _ in {1..60}; do
-  curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1 && break
+writer_healthy() { curl -fsS --max-time 2 http://127.0.0.1:8787/api/health >/dev/null 2>&1; }
+for _ in {1..120}; do
+  writer_healthy && break
+  kill -0 "$WRITER_PID" 2>/dev/null || break
   sleep 1
 done
-curl -fsS http://127.0.0.1:8787/api/health >/dev/null
+if ! writer_healthy; then
+  echo "The writing API did not start on 127.0.0.1:8787." >&2
+  echo "--- logs/writer.log ---" >&2
+  tail -n 60 "$ROOT/logs/writer.log" >&2 2>/dev/null || true
+  echo "Stopping the services started by this run…" >&2
+  bash "$ROOT/scripts/kaggle-stop.sh" >/dev/null 2>&1 || true
+  exit 1
+fi
+
+gateway_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8790/ 2>/dev/null || true; }
+for _ in {1..30}; do
+  [[ "$(gateway_code)" == "401" ]] && break
+  kill -0 "$GATEWAY_PID" 2>/dev/null || break
+  sleep 1
+done
+if [[ "$(gateway_code)" != "401" ]]; then
+  echo "The authenticated gateway did not start on 127.0.0.1:8790." >&2
+  echo "--- logs/gateway.log ---" >&2
+  tail -n 60 "$ROOT/logs/gateway.log" >&2 2>/dev/null || true
+  bash "$ROOT/scripts/kaggle-stop.sh" >/dev/null 2>&1 || true
+  exit 1
+fi
 
 if ! command -v cloudflared >/dev/null 2>&1; then
   CLOUDFLARED="$ROOT/third_party/cloudflared"
