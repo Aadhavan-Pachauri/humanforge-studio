@@ -56,6 +56,8 @@ def pick_device(gpu_index: int = 0) -> str:
     if torch.cuda.is_available():
         count = torch.cuda.device_count()
         return f"cuda:{min(gpu_index, count - 1)}"
+    if os.environ.get("HUMANFORGE_REQUIRE_CUDA") == "1":
+        raise ModelNotReady("This Kaggle Python runtime cannot use CUDA.", "Check the accelerator and CUDA-enabled PyTorch installation. CPU inference was not used.")
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
@@ -105,6 +107,8 @@ class CausalLMHandle:
 
 def load_causal_lm(key: str = "humanizer", gpu_index: int = 0) -> CausalLMHandle:
     torch = require_torch()
+    if os.environ.get("HUMANFORGE_REQUIRE_CUDA") == "1" and not torch.cuda.is_available():
+        raise ModelNotReady("PyTorch cannot access CUDA in this Kaggle session.", "Enable T4 x2 and use a CUDA-enabled PyTorch install. No CPU model fallback was used.")
     path = snapshot_path(key)
     spec = manager.get_spec(key)
     try:
@@ -122,6 +126,8 @@ def load_causal_lm(key: str = "humanizer", gpu_index: int = 0) -> CausalLMHandle
         "trust_remote_code": bool(spec.spec.get("trust_remote_code")),
     }
     quant = quantization_config()
+    if spec.spec.get("quantization") == "nf4" and quant is None:
+        raise ModelNotReady("NF4 runtime is unavailable.", "Install CUDA-enabled torch, transformers, accelerate and bitsandbytes. The full precision model will not be loaded as a substitute.")
     if quant is not None:
         kwargs["quantization_config"] = quant
         kwargs.pop("torch_dtype", None)

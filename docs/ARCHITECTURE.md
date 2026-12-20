@@ -1,66 +1,86 @@
 # HumanForge architecture
 
-## System overview
+## Distinct engines, one Kaggle deployment
 
-HumanForge is a Kaggle-hosted writing studio with two engines per tool and a local development fallback:
-
-1. **Demo engine (always available)** — deterministic, dependency-free algorithms in `app/engines/mock.py` (generator + detector) and `app/engines/suite.py` (grammar, summarizer, paraphrase modes, writer, plagiarism, citations, translator). The product is fully usable with zero downloads.
-2. **Neural engine (on demand)** — a 12B Q4 humanizer + detector classifier (or LLM judge) loaded lazily by `app/engines/registry.py`. Mode `auto` falls back per-call: if weights or torch are missing, the demo engine answers instead of crashing.
-
-## The adversarial loop
-
-`app/engines/gan.py` implements inference-time generator/discriminator search:
-
-```
-best = input;  score(input)
-for round in 1..max_rounds:
-    candidate = humanize(best, feedback=flagged_spans)
-    det       = detector(candidate)
-    meaning   = judge(input, candidate)
-    reward    = 0.65*(1-det) + 0.35*meaning
-    accept iff candidate ≠ best AND meaning ≥ floor AND reward > best_reward
-    stop iff det ≤ target (and meaning ok) OR stagnant > patience
+```text
+device browser
+  -> Cloudflare quick tunnel
+    -> gateway (public shared mode, no viewer credentials)
+      -> HyCanvas / editor / realtime / design API
+      -> writing SPA / writing API / bounded background jobs
+        -> trained humanizer native completion on GPU 0
+        -> separate paraphraser model on GPU 0
+        -> separate grammar / summarizer / writer runtimes on GPU 1
+        -> classifier (Transformers runtime, separate from managed GGUF pool)
 ```
 
-Chunk-level meaning guards inside the neural humanizer additionally prevent single-chunk drift on ultra-long documents.
+The managed GGUF pool serialises requests on each GPU and evicts its previous
+model before loading another role on that GPU. It requires a CUDA-capable
+Prism binary and a healthy server whose log confirms nonzero GPU offload.
+Weights on disk, GPU visibility and actual loaded processes are independent
+states. There is no implicit CPU-rule substitute for humanizing.
 
-## Chunking (`app/core/chunking.py`)
+## Humanizer versus paraphraser
 
-Documents are split at sentence boundaries (abbreviation-aware) into ≤ `max_chars` chunks. Each chunk carries the previous chunk's tail sentences as context (never rewritten) so pronouns and argument flow stay coherent. Oversized sentences hard-split on whitespace. Outputs rejoin as paragraphs.
+The default humanizer is the verified author's `humanizer-12b-IQ2_XS-QAT.gguf`
+from `jialinyyzz/humanizer-GGUF`. `app/engines/selective.py` implements its
+native completion protocol and exact wrapper from
+`config/humanizer_prompt.json`. `/completion` uses the author's sampling and
+EOS-only termination. The prompt fingerprint is regression-tested.
 
-## Meaning preservation (`app/core/meaning.py`)
+Paraphrasing has a separate registry role, conditional mode instructions and
+a substantially-recast-text contract. NeMo is an optional paraphrasing model,
+not a stand-in humanizer. General rewrite endpoints remain operator-configurable.
 
-Dependency-free composite score: difflib token similarity (65%) + protected-entity recall (35%) − length-ratio penalty outside a 0.75–1.35 band. Protected entities = URLs, emails, numbers/dates, inline code, quoted strings, multi-word proper names. The same extractor shields demo-engine rewrites via placeholder swapping.
+The trained humanizer itself can restructure prose; minimal edits and factual
+fidelity are not guaranteed. The interface preserves the original and exposes
+differences for review. Numeric token changes can generate warnings, not a
+fabricated semantic-quality percentage.
 
-## Detector
+## Requests and long documents
 
-- **Classifier** (`detector.py:ClassifierDetector`): sliding windows (512 tokens, stride 128) over DeBERTa; per-token AI probabilities via offset mapping collapse to sentence scores, then merged into underlined spans. Label index is resolved from `id2label` hints, not hard-coded.
-- **LLM judge** (`LLMJudgeDetector`): second 12B Q4 model prompted for strict JSON (`ai_probability` + verbatim flagged excerpts) per chunk. Slower, quote-based spans, with reasoning potential.
-- **Demo detector**: lexical tells (delve/tapestry/“it is worth noting”…), transition starts, passive density, hedges, em-dashes, tricolons, contractions, fragment starts, sentence-length uniformity, plus deterministic hash jitter.
+`/api/writing-jobs` accepts bounded text requests and returns immediately.
+Ordinary HTTP polling avoids depending on a long-lived free-tunnel request or
+SSE. The job queue has two workers, an active-job limit, and bounded completed
+history. In-memory jobs do not survive restarts.
 
-## Settings system
+`/api/document/{id}/humanize-jobs` processes PDF text boxes in a background
+thread. Formatting and original PDF bytes stay separate from rewritten words.
+Large documents are divided into manageable units, not held in a million-word
+KV cache.
 
-`app/core/settings_store.py` is the single source of truth: 25 fields across Generation / Detection / Adversarial loop / Interface / Models, each with type, bounds, default and a plain-English description. The frontend renders controls from this schema and attaches the description as a delayed tooltip (default 3 s hover, ~0.45 s on keyboard focus — see `static/js/app.js`). Values persist to `data/settings.json`; fields flagged `restart_required` take effect on next launch.
+The older `/api/gan` experiment is inference-time search, not a jointly trained
+GAN and not how the specialised model was trained. It is not a prerequisite
+for normal humanizing. Its lexical meaning proxy is not proof of semantic
+equivalence and must not be advertised as one.
 
-## Dual-GPU placement
+## PDF editing and design
 
-| Mode | Generator | Discriminator |
-|---|---|---|
-| `dedicated` (default) | GPU 0 | GPU 1 |
-| `split` | sharded GPU 0+1 (`device_map="auto"`, 14 GiB caps) | GPU 1 / CPU |
+`app/core/pdf_studio.py` retains original PDF bytes and extracts lines/spans
+with geometry and detected formatting. The canvas adapter supplies editable
+horizontal text spans plus a text-free raster backdrop for page artwork.
+Rotated text stays in the backdrop; scans need OCR that is not implemented.
 
-T4 (sm75) has no bf16: compute dtype is fp16, weights NF4 + double quant via bitsandbytes when CUDA is present. MPS/CPU fall back gracefully.
+`integrations/hycanvas/` adds real PDF and Humanizer tabs to pinned HyCanvas.
+The import operation registers backdrop assets and editable nodes in the
+editor's undo history. Existing generated patches upgrade by tracked digests;
+unrelated modifications are refused rather than overwritten. A content stamp
+forces the embedded frontend to rebuild after integration changes.
 
-## Deployment
+Original-layout PDF export keeps original images and drawings, but refuses
+unsupported fonts, overflow, rotated or mixed-format replacements. HyCanvas
+design export is a separate renderer and can rasterise its output. Neither
+path is described as lossless arbitrary PDF reconstruction.
 
-- **Kaggle (production):** `./run.sh --kaggle` builds the pinned HyCanvas application with the Humanizer rail, starts PostgreSQL, the writing API and the authenticated gateway, then creates one Cloudflare quick tunnel. See [KAGGLE.md](KAGGLE.md). Nothing needs to run on the viewer's device.
-- **Local development:** `./run.sh` starts only the writing suite on 127.0.0.1:8787. `./run.sh --download-models` adds torch/transformers and resumable HF downloads into `data/models`.
-- **GitHub:** weights, `.venv`, `data/`, third-party checkouts, logs and `.env` are git-ignored; the repo is code + config only.
+## Other tools and honesty boundaries
 
-## Data & privacy
+- Grammar returns structured diagnosis spans/reasons, not only regenerated text.
+- Summary uses its own model and hierarchical prompts; factual coverage still needs evaluation.
+- Writing uses a separate Bonsai runtime and supports existing-text revision.
+- Source similarity is local matching plus consented OpenAlex metadata/abstract retrieval, not full-web plagiarism coverage.
+- Citations use DOI metadata and limited hand-written styles; full CSL parity is a remaining gap.
+- AI classifier output is not automatically calibrated authorship evidence.
+- Local rules/dictionaries/templates are available only in explicit `--demo` development mode.
 
-History (`data/history.db`, SQLite) and settings (`data/settings.json`) are local files. There is no telemetry, account system, or outbound call except deliberate model downloads. Export history as JSON anytime from the History page.
-
-## Testing
-
-`pytest` covers the demo engines and every API endpoint without a GPU (`requirements-dev.txt`). Neural paths are exercised only when weights + CUDA are present.
+See `PRODUCT_RESEARCH.md` for sources and remaining product-parity gaps,
+`KAGGLE.md` for deployment, and `README.md` for supported workflows.

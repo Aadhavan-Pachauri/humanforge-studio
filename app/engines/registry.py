@@ -22,12 +22,13 @@ class LazyHumanizer(HumanizerEngine):
         self._mock = HeuristicHumanizer()
         url = os.environ.get("HUMANFORGE_HUMANIZER_URL", "").strip()
         self._external = CompatibleHumanizer(url, os.environ.get("HUMANFORGE_HUMANIZER_MODEL", "local-model")) if url else None
-        self.name = self._external.name if self._external else ("12B-Q4 humanizer" if mode in {"real", "auto"} else "Local demo humanizer")
+        self.name = self._external.name if self._external else ("Specialised humanizer" if mode in {"real", "auto"} else "Explicit demo (not a trained humanizer)")
         self.used_engine = self.name
 
-    def _real_engine(self) -> NeuralHumanizer:
+    def _real_engine(self):
         if self._real is None:
-            self._real = NeuralHumanizer()
+            from app.engines.selective import SelectiveHumanizer
+            self._real = SelectiveHumanizer()
         return self._real
 
     def humanize(self, text, options, *, feedback=None, round_index=1, progress=None):
@@ -37,14 +38,10 @@ class LazyHumanizer(HumanizerEngine):
         if self.mode == "mock":
             self.used_engine = self._mock.name
             return self._mock.humanize(text, options, feedback=feedback, round_index=round_index, progress=progress)
-        try:
-            self.used_engine = "12B-Q4 humanizer"
-            return self._real_engine().humanize(text, options, feedback=feedback, round_index=round_index, progress=progress)
-        except ModelNotReady:
-            if self.mode == "real":
-                raise
-            self.used_engine = self._mock.name
-            return self._mock.humanize(text, options, feedback=feedback, round_index=round_index, progress=progress)
+        engine = self._real_engine()
+        self.used_engine = engine.name
+        self.name = engine.name
+        return engine.humanize(text, options, feedback=feedback, round_index=round_index, progress=progress)
 
 
 class LazyDetector(DetectorEngine):
@@ -64,10 +61,7 @@ class LazyDetector(DetectorEngine):
             self.used_engine = self._real.name
             return self._real.detect(text, sensitivity)
         except ModelNotReady:
-            if self.mode == "real":
-                raise
-            self.used_engine = self._mock.name
-            return self._mock.detect(text, sensitivity)
+            raise
 
 
 def engine_mode() -> str:
@@ -121,6 +115,8 @@ def grammar_smart(text: str) -> dict:
             if engine_mode() == "real" or os.environ.get("HUMANFORGE_GRAMMAR_URL"):
                 raise ModelNotReady(f"Grammar model failed: {exc}", "Check the grammar model server.") from exc
     result = suite.grammar_check(text)
+    if engine_mode() != "mock":
+        raise ModelNotReady("Grammar model is not ready.", "Download and Load the grammar model in Models & GPUs; no rule-based substitute was used.")
     result.setdefault("engine", "local-grammar")
     return result
 
@@ -137,6 +133,8 @@ def summarize_smart(text: str, level: str = "medium") -> dict:
             if engine_mode() == "real" or os.environ.get("HUMANFORGE_SUMMARIZER_URL"):
                 raise ModelNotReady(f"Summarizer model failed: {exc}", "Check the summarizer model server.") from exc
     result = suite.summarize_text(text, level)
+    if engine_mode() != "mock":
+        raise ModelNotReady("Summarizer model is not ready.", "Download and Load the summarizer model in Models & GPUs.")
     result.setdefault("engine", "local-extractive")
     return result
 
@@ -155,58 +153,48 @@ def writer_smart(topic: str, tone: str = "natural", length: str = "medium", seed
             if engine_mode() == "real" or os.environ.get("HUMANFORGE_WRITER_URL"):
                 raise ModelNotReady(f"Writer model failed: {exc}", "Check the writer model server.") from exc
     result = suite.write_article(topic, tone, length, seed)
+    if engine_mode() != "mock":
+        raise ModelNotReady("Writer model is not ready.", "Download and Load the writer model in Models & GPUs.")
     result.setdefault("engine", "local-draft")
     return result
 
 
-def paraphrase_smart(text: str, mode: str = "standard", strength: int | None = None, seed: int = 7) -> dict:
-    """12B neural paraphrase when the humanizer is downloaded; local otherwise."""
-    from app.core.chunking import chunk_text, join_chunks
+def paraphrase_smart(text: str, mode: str = "standard", strength: int | None = None, seed: int = 7, custom_instruction: str = "") -> dict:
+    """Paraphrasing is a separate, substantial rewrite; never borrow the humanizer."""
+    import difflib
+
+    from app.core.chunking import chunk_text
     from app.engines import suite
-    from app.schemas import HumanizeOptions
+    from app.engines.prompts import PARAPHRASE_SYSTEM
 
-    if os.environ.get("HUMANFORGE_HUMANIZER_URL"):
-        cfg = suite.MODES.get(mode, suite.MODES["standard"])
-        options = HumanizeOptions(strength=cfg["strength"] if strength is None else strength, seed=seed)
-        external = _neural("configured_humanizer", lambda: LazyHumanizer(engine_mode()))
-        output = external.humanize(text, options)
-        return {"output": output, "mode": mode, "mode_label": cfg["label"],
-                "strength": options.strength, "word_change_estimate": len(set(text.split()) ^ set(output.split())),
-                "stats": {"input_words": len(text.split()), "output_words": len(output.split())},
-                "engine": external.used_engine}
-    if _neural_ready("humanizer") and engine_mode() != "mock":
-        try:
-            from app.engines.humanizer import NeuralHumanizer
-
-            cfg = suite.MODES.get(mode, suite.MODES["standard"])
-            options = HumanizeOptions(
-                tone="natural",
-                strength=cfg["strength"] if strength is None else strength,
-                readability="formal" if mode == "formal" else "simple" if mode == "simple" else "keep",
-                temperature=cfg["temperature"],
-                seed=seed,
-            )
-            humanizer = _neural("humanizer12", NeuralHumanizer)
-            chunks = chunk_text(text, max_chars=6000)
-            outputs: list[str] = []
-            for chunk in chunks:
-                rewritten = humanizer.humanize(chunk.text, options)
-                outputs.append(suite.cleanup_spacing(rewritten))
-            output = suite.cleanup_spacing(join_chunks(outputs))
-            if mode == "shorten":
-                output = suite.cleanup_spacing(suite._shorten(output))  # noqa: SLF001
-            return {
-                "output": output,
-                "mode": mode,
-                "mode_label": cfg["label"],
-                "strength": options.strength,
-                "word_change_estimate": len(set(text.lower().split()) ^ set(output.lower().split())),
-                "stats": {"input_words": len(text.split()), "output_words": len(output.split())},
-                "engine": "12B-Q4 humanizer",
-            }
-        except Exception:
-            pass
-    return suite.paraphrase_local(text, mode, strength, seed)
+    if engine_mode() == "mock":
+        return {**suite.paraphrase_local(text, mode, strength, seed), "engine": "Explicit local demo, not neural paraphrasing"}
+    cfg = suite.MODES.get(mode, suite.MODES["standard"])
+    if mode == "custom" and not custom_instruction.strip():
+        raise ValueError("Describe the custom paraphrasing style first.")
+    spec = manager.get_spec("paraphraser")
+    outputs = []
+    for chunk in chunk_text(text, max_chars=5000):
+        messages = [
+            {"role": "system", "content": PARAPHRASE_SYSTEM},
+            {"role": "user", "content": f"Mode: {mode}. {cfg['desc']}\nRewrite strength: {strength if strength is not None else cfg['strength']}/100.\n" + (f"Custom style: {custom_instruction}\n" if mode == "custom" else "") + f"\nPASSAGE:\n{chunk.text}"},
+        ]
+        if spec.spec.get("backend") == "llama-cpp" or os.environ.get("HUMANFORGE_PARAPHRASER_URL"):
+            from app.engines.bonsai import BonsaiEngine
+            engine = _neural("paraphrasing-runtime", lambda: BonsaiEngine("paraphraser"))
+            rewritten = engine.chat(messages, max_tokens=2048, temperature=cfg["temperature"])
+        else:
+            from app.engines.neural_common import generate_chat, load_causal_lm
+            handle = _neural("paraphrasing-transformers", lambda: load_causal_lm("paraphraser", gpu_index=0))
+            rewritten = generate_chat(handle, messages, max_new_tokens=2048, temperature=cfg["temperature"])
+        source = text[chunk.start:chunk.end]
+        outputs.append(source[:len(source)-len(source.lstrip())] + rewritten.strip() + source[len(source.rstrip()):])
+    output = "".join(outputs)
+    changed = 1 - difflib.SequenceMatcher(None, text.split(), output.split(), autojunk=False).ratio()
+    return {"output": output, "mode": mode, "mode_label": cfg["label"],
+            "strength": cfg["strength"] if strength is None else strength,
+            "changed_fraction": round(changed, 4), "engine": f"paraphraser: {spec.repo}",
+            "stats": {"input_words": len(text.split()), "output_words": len(output.split())}}
 
 
 def translate_smart(text: str, source: str = "en", target: str = "es") -> dict:
@@ -220,7 +208,9 @@ def translate_smart(text: str, source: str = "en", target: str = "es") -> dict:
         except Exception as exc:
             if engine_mode() == "real" or os.environ.get("HUMANFORGE_TRANSLATOR_URL"):
                 raise ModelNotReady(f"Translator model failed: {exc}", "Check the translator model server.") from exc
-    return suite.translate_local(text, source, target)
+    if engine_mode() != "mock":
+        raise ModelNotReady("The translation model is unavailable.", "Configure a translation endpoint or download the Bonsai writer runtime. No dictionary substitution was presented as a translation.")
+    return {**suite.translate_local(text, source, target), "engine": "Explicit dictionary demo"}
 
 
 def model_readiness() -> dict:

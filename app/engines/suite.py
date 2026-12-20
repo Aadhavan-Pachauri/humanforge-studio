@@ -18,6 +18,8 @@ from app.core.chunking import split_sentences
 from app.schemas import HumanizeOptions
 
 MODES: dict[str, dict] = {
+    "academic": {"label": "Academic", "strength": 65, "temperature": 0.6, "desc": "Recast the passage in a technical, scholarly register without changing evidence."},
+    "custom": {"label": "Custom", "strength": 65, "temperature": 0.7, "desc": "Follow the user's custom writing instructions while preserving claims."},
     "standard": {"label": "Standard", "strength": 55, "temperature": 0.7, "desc": "Balanced paraphrases that keep your meaning intact."},
     "fluency": {"label": "Fluency", "strength": 45, "temperature": 0.55, "desc": "Prioritises smooth, natural flow."},
     "formal": {"label": "Formal", "strength": 60, "temperature": 0.5, "desc": "Polished academic and professional tone."},

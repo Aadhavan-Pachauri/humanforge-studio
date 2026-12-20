@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 
 class ParaphraseRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
-    mode: Literal["standard", "fluency", "formal", "simple", "creative", "expand", "shorten"] = "standard"
+    mode: Literal["standard", "fluency", "formal", "simple", "creative", "academic", "expand", "shorten", "custom"] = "standard"
+    custom_instruction: str = Field(default="", max_length=500)
     strength: int | None = Field(default=None, ge=0, le=100)
     seed: int = 7
     save: bool = True

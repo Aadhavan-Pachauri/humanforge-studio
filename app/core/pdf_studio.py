@@ -128,6 +128,9 @@ def extract_pdf(data: bytes, filename: str) -> dict:
                         "original_text": text,
                         "original_style_key": key,
                         "span_count": len(spans),
+                        "runs": [{"text": span["text"], "bbox": list(span["bbox"]),
+                                  "font": span.get("font", "Helvetica"), "size": span.get("size", 12),
+                                  "color": _color_hex(int(span.get("color", 0))), "flags": span.get("flags", 0)} for span in spans],
                         "direction": list(line.get("dir", (1, 0))),
                         "origin": list(dom.get("origin", (x0, y1))),
                         "x": round(float(x0), 2),
@@ -168,6 +171,49 @@ def extract_pdf(data: bytes, filename: str) -> dict:
     doc.close()
     save_document(result)
     return result
+
+
+def canvas_document(doc: dict) -> dict:
+    """Editable spans plus a text-free raster backdrop, with original PDF retained."""
+    if not doc.get("has_original_pdf"):
+        raise ValueError("Re-upload the PDF to import it into the design canvas.")
+    pages = []
+    for page in doc["pages"]:
+        spans = []
+        for box in page["boxes"]:
+            if box.get("direction") != [1.0, 0.0]:
+                continue  # rotated text stays in the background, not erased
+            for i, run in enumerate(box.get("runs", [])):
+                x0, y0, x1, y1 = run["bbox"]
+                spans.append({**run, "id": f"hf-{doc['id']}-{box['id']}-{i}",
+                              "x": x0, "y": y0, "w": x1-x0, "h": y1-y0})
+        pages.append({"index": page["index"], "width": page["width"], "height": page["height"], "spans": spans,
+                      "background": f"/api/document/{doc['id']}/pages/{page['index']}/background.png"})
+    return {"id": doc["id"], "title": doc["title"], "pages": pages,
+            "note": "Page artwork is rasterised; horizontal text is editable. Rotated text remains in the backdrop. The original PDF remains available separately."}
+
+
+def page_background(doc: dict, page_index: int) -> Path:
+    """Remove editable text only in a COPY; keep original images and drawings."""
+    import fitz
+
+    if page_index < 0 or page_index >= len(doc["pages"]):
+        raise ValueError("PDF page not found.")
+    original = _original_pdf_path(doc["id"])
+    if not original.exists():
+        raise ValueError("Original PDF is missing; re-upload the PDF.")
+    output = _docs_dir() / f"{doc['id']}.page-{page_index}.background.png"
+    if output.exists():
+        return output
+    with fitz.open(str(original)) as pdf:
+        page = pdf[page_index]
+        for box in doc["pages"][page_index]["boxes"]:
+            if box.get("direction") == [1.0, 0.0]:
+                page.add_redact_annot(fitz.Rect(box["x"], box["y"], box["x"]+box["w"], box["y"]+box["h"]), fill=False, cross_out=False)
+        page.apply_redactions(images=0, graphics=0, text=0)
+        scale = min(1.5, 4000 / max(page.rect.width, page.rect.height))
+        page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).save(str(output))
+    return output
 
 
 def _style_label(key: str) -> str:
@@ -230,10 +276,11 @@ def locked_style_keys(doc: dict) -> set[str]:
     return {s["key"] for s in doc.get("styles", []) if s.get("locked")}
 
 
-def humanize_document(doc: dict, humanizer, options: HumanizeOptions, box_ids: list[str] | None = None) -> dict:
+def humanize_document(doc: dict, humanizer, options: HumanizeOptions, box_ids: list[str] | None = None, progress=None) -> dict:
     locked = locked_style_keys(doc)
     wanted = set(box_ids) if box_ids else None
     done = 0
+    total = sum(len(page.get("boxes", [])) for page in doc.get("pages", []))
     for page in doc.get("pages", []):
         for box in page.get("boxes", []):
             if box.get("style_key") in locked:
@@ -248,6 +295,8 @@ def humanize_document(doc: dict, humanizer, options: HumanizeOptions, box_ids: l
                 box["text"] = rewritten.strip()
                 box["humanized"] = True
                 done += 1
+                if progress:
+                    progress(done, total)
     doc["last_humanized_boxes"] = done
     save_document(doc)
     return doc

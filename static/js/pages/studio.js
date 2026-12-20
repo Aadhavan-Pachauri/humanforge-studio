@@ -30,7 +30,7 @@
           <button class="btn btn-primary" id="stUploadBtn" type="button">Upload PDF / document ⬆</button>
           <button class="btn btn-ghost" id="stDemo" type="button">Try demo document</button>
           <select id="stDocPicker" aria-label="Open existing document" style="min-width:220px"></select>
-          <select id="stModel" aria-label="Humanizer model" data-tip-title="Humanizer model" data-tip="Choose the 12B checkpoint, your configured endpoint, Bonsai, or automatic selection."><option value="auto">Auto model</option><option value="12b">12B Q4</option><option value="configured">My endpoint</option><option value="bonsai">Bonsai 8B</option></select>
+          <select id="stModel" aria-label="Humanizer model" data-tip-title="Humanizer model" data-tip="Uses only the specialised checkpoint selected in Models & GPUs or your explicit endpoint."><option value="auto">Selected specialised model</option><option value="configured">My endpoint</option></select>
           <span class="segmented" role="group" aria-label="Zoom">${[75, 100, 125].map((z) => `<button type="button" data-zoom="${z}" class="${z === 100 ? "active" : ""}">${z}%</button>`).join("")}</span>
         </div>
         <div class="progress" id="stProgress" hidden style="margin-top:14px"><div style="width:60%"></div></div>

@@ -18,9 +18,17 @@ from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as VERSION
 from app.config import STATIC_DIR, settings
-from app.core import citations, history, pdf_studio, settings_store, web_similarity
+from app.core import (
+    citations,
+    document_jobs,
+    history,
+    pdf_studio,
+    settings_store,
+    web_similarity,
+    writing_jobs,
+)
 from app.core.metrics import text_stats
-from app.core.system import gpu_info, torch_available
+from app.core.system import gpu_diagnostics, gpu_info, torch_available
 from app.engines import registry, suite
 from app.engines.base import ModelNotReady
 from app.engines.gan import GanOrchestrator, detection_schema
@@ -53,12 +61,13 @@ _ENGINES_LOCK = threading.Lock()
 def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
     with _ENGINES_LOCK:
         backend = str(settings_store.get_value("detection.backend", "classifier"))
-        key = f"{backend}:{model}"
+        spec = manager.get_spec("humanizer")
+        key = f"{registry.engine_mode()}:{backend}:{model}:{spec.repo}:{spec.spec.get('file')}"
         if key not in _ENGINES:
             if model == "12b":
-                from app.engines.humanizer import NeuralHumanizer
+                from app.engines.selective import SelectiveHumanizer
 
-                humanizer = NeuralHumanizer()
+                humanizer = SelectiveHumanizer()
                 _default_h, detector, _default_g = registry.build_engines()
             elif model == "configured":
                 import os
@@ -67,10 +76,7 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                     raise ModelNotReady("No custom humanizer endpoint is configured.", "Set HUMANFORGE_HUMANIZER_URL in .env.")
                 humanizer, detector, _default_g = registry.build_engines()
             elif model == "bonsai":
-                from app.engines.bonsai import BonsaiHumanizer
-
-                humanizer = BonsaiHumanizer()
-                _default_h, detector, _default_g = registry.build_engines()
+                raise ModelNotReady("Bonsai is a general writing model, not your specialised humanizer.", "Select the specialised checkpoint or configure your own endpoint.")
             else:
                 humanizer, detector, _default_g = registry.build_engines()
             _ENGINES[key] = (GanOrchestrator(humanizer, detector), humanizer, detector)
@@ -102,6 +108,12 @@ def _startup() -> None:
     history.init_db()
 
 
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    from app.models.runtime import pool
+    pool.shutdown()
+
+
 @app.get("/api/health")
 def health() -> dict:
     readiness = registry.model_readiness()
@@ -128,6 +140,7 @@ def system() -> dict:
         "cuda_available": bool(gpus),
         "gpu_count": len(gpus),
         "gpus": gpus,
+        "gpu_diagnostics": gpu_diagnostics(),
         "settings_file": str(settings.settings_file),
         "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
         "gpu_mode": str(settings_store.get_value("models.gpu_mode", "dedicated")),
@@ -198,13 +211,49 @@ def reset_settings(payload: dict | None = None) -> dict:
 
 @app.get("/api/models")
 def list_models() -> dict:
+    from app.models.runtime import pool, server_binary
+    rows = manager.model_status()
+    for row in rows:
+        row["runtime"] = pool.status(row["key"])
     return {
-        "models": manager.model_status(),
+        "models": rows,
+        "cuda_backend_built": server_binary().is_file(),
+        "gpu_diagnostics": gpu_diagnostics(),
         "readiness": registry.model_readiness(),
         "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
         "cache_dir": str(manager.hf_cache_dir()),
         "gpus": gpu_info(),
     }
+
+
+@app.put("/api/models/{key}/configuration")
+def configure_checkpoint(key: str, payload: dict) -> dict:
+    from app.models.runtime import pool
+    try:
+        # Validate before unloading the current model.
+        result = manager.configure_model(key, payload)
+        pool.unload(key)
+        return result
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/models/{key}/load")
+def load_checkpoint(key: str) -> dict:
+    from app.models.runtime import pool
+    try:
+        return pool.load(key)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/models/{key}/unload")
+def unload_checkpoint(key: str) -> dict:
+    from app.models.runtime import pool
+    try:
+        return pool.unload(key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/models/download")
@@ -263,12 +312,23 @@ def detect(req: DetectRequest) -> dict:
 
 @app.post("/api/humanize")
 def humanize(req: HumanizeRequest) -> dict:
-    gan_req = GanRequest(text=req.text, options=req.options, max_rounds=1)
+    import difflib
+    started = time.perf_counter()
     try:
-        gan, _h, _d = _get_engines(req.model)
-        result = gan.run_single(gan_req)
-        _maybe_save("humanize", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score}, req.save)
-        return result.model_dump()
+        _gan, humanizer, _d = _get_engines(req.model)
+        output = humanizer.humanize(req.text, req.options)
+        changed = 1 - difflib.SequenceMatcher(None, req.text.split(), output.split(), autojunk=False).ratio()
+        result = {"input": req.text, "output": output, "engine": getattr(humanizer, "used_engine", humanizer.name),
+                  "changed_fraction": round(changed, 4), "elapsed_ms": int((time.perf_counter()-started)*1000),
+                  "before": None, "after": None, "note": "Humanizer output for review. AI detection was not run; minimal changes are not guaranteed."}
+        import re
+        before_numbers = set(re.findall(r"\b\d+(?:[.,]\d+)*(?:%)?", req.text))
+        after_numbers = set(re.findall(r"\b\d+(?:[.,]\d+)*(?:%)?", output))
+        result["warnings"] = []
+        if before_numbers != after_numbers:
+            result["warnings"].append("Check numeric details: one or more numbers changed, appeared or disappeared. This is a token check, not a full fact check.")
+        _maybe_save("humanize", req.text, output, {"engine": result["engine"]}, req.save)
+        return result
     except Exception as exc:
         raise _error(exc) from exc
 
@@ -323,7 +383,7 @@ def run_gan_stream(req: GanRequest) -> StreamingResponse:
 def paraphrase_stream(req: ParaphraseRequest) -> StreamingResponse:
     def producer(progress):
         progress({"type": "phase", "phase": "paraphrasing", "message": f"Applying {suite.MODES[req.mode]['label']} mode"})
-        result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed)
+        result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed, req.custom_instruction)
         if req.save:
             _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode})
         progress({"type": "done", "result": result})
@@ -343,9 +403,35 @@ def web_plagiarism(req: WebSimilarityRequest) -> dict:
 
 @app.post("/api/paraphrase")
 def paraphrase(req: ParaphraseRequest) -> dict:
-    result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed)
+    if req.mode == "custom" and not req.custom_instruction.strip():
+        raise HTTPException(status_code=422, detail="Describe the custom writing style first.")
+    result = registry.paraphrase_smart(req.text, req.mode, req.strength, req.seed, req.custom_instruction)
     _maybe_save("paraphrase", req.text, result["output"], {"mode": req.mode}, req.save)
     return result
+
+
+@app.post("/api/writing-jobs")
+def submit_writing_job(payload: dict) -> dict:
+    from pydantic import ValidationError
+    try:
+        kind = payload.get('kind')
+        if kind == 'humanize':
+            req = HumanizeRequest(**payload.get('request', {}))
+            return writing_jobs.start(lambda: humanize(req))
+        if kind == 'paraphrase':
+            para = ParaphraseRequest(**payload.get('request', {}))
+            return writing_jobs.start(lambda: paraphrase(para))
+        raise ValueError('Choose humanize or paraphrase.')
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get('/api/writing-jobs/{job_id}')
+def get_writing_job(job_id: str) -> dict:
+    row = writing_jobs.get(job_id)
+    if not row:
+        raise HTTPException(status_code=404, detail='Job expired or the writing server restarted.')
+    return row
 
 
 @app.post("/api/grammar")
@@ -435,7 +521,9 @@ def translate(req: TranslateRequest) -> dict:
 
 @app.post("/api/document/upload")
 async def upload_document(file: UploadFile = File(...)) -> dict:  # noqa: B008
-    data = await file.read()
+    data = await file.read(64 * 1024 * 1024 + 1)
+    if len(data) > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="PDF upload limit is 64 MB per file.")
     name = file.filename or "document.pdf"
     try:
         if name.lower().endswith(".pdf") or data[:5] == b"%PDF-":
@@ -464,6 +552,33 @@ def get_document(doc_id: str) -> dict:
     return doc
 
 
+@app.get("/api/document/{doc_id}/canvas")
+def get_canvas_document(doc_id: str) -> dict:
+    doc = get_document(doc_id)
+    try:
+        return pdf_studio.canvas_document(doc)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/document/{doc_id}/pages/{page_index}/background.png")
+def get_page_background(doc_id: str, page_index: int):
+    doc = get_document(doc_id)
+    try:
+        return FileResponse(pdf_studio.page_background(doc, page_index), media_type="image/png")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/document/{doc_id}/original.pdf")
+def original_document(doc_id: str):
+    doc = get_document(doc_id)
+    path = pdf_studio._original_pdf_path(doc_id)  # noqa: SLF001
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Original PDF not found.")
+    return FileResponse(path, media_type="application/pdf", filename=doc["source_filename"])
+
+
 @app.post("/api/document/{doc_id}/humanize")
 def humanize_document(doc_id: str, payload: dict) -> dict:
     doc = pdf_studio.load_document(doc_id)
@@ -477,6 +592,24 @@ def humanize_document(doc_id: str, payload: dict) -> dict:
     updated = pdf_studio.humanize_document(doc, humanizer, options, box_ids)
     _maybe_save("document", updated.get("title", "Document"), updated.get("title", ""), {"boxes": updated.get("last_humanized_boxes", 0)}, False)
     return updated
+
+
+@app.post("/api/document/{doc_id}/humanize-jobs")
+def start_document_job(doc_id: str, req: dict) -> dict:
+    from app.schemas import HumanizeOptions
+    _gan, humanizer, _detector = _get_engines(str(req.get("model", "auto")))
+    try:
+        return document_jobs.start(doc_id, humanizer, HumanizeOptions(**req.get("options", {})))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/document-jobs/{job_id}")
+def get_document_job(job_id: str) -> dict:
+    row = document_jobs.status(job_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Job not found. Jobs are in-memory and do not survive a server restart.")
+    return row
 
 
 @app.post("/api/document/{doc_id}/boxes")

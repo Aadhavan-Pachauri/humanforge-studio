@@ -1,120 +1,133 @@
-# Kaggle deployment
+# Kaggle workspace
 
-HumanForge's production topology is intentionally Kaggle-only:
+All serving and inference happens on Kaggle. Your device needs only a browser.
 
-```
-browser
-   │ HTTPS + Basic Auth
-   ▼
-Cloudflare quick tunnel
-   │ 127.0.0.1:8790
-   ▼
-app.gateway (aiohttp)
-   ├── /, /api/v1/*, /realtime → HyCanvas :8005
-   └── /writing/*, /static/*, /api/* → HumanForge :8787
+```text
+browser -> free Cloudflare quick tunnel -> gateway :8790
+    /, /editor, /dashboard, /api/v1/*, /realtime -> HyCanvas :8005
+    /writing, /static/*, /api/*                -> writing API :8787
 ```
 
-All three processes run on the Kaggle host. The viewer's device does not need
-Python, Docker, Node, a GPU, or a model download.
+## Update an existing session
 
-## Start
+In a Kaggle shell cell (use `%%bash` as the first line):
 
-1. Create a Kaggle notebook with two T4 GPUs and internet enabled.
-2. Clone this repository and run `./run.sh --kaggle`.
-3. Wait for the HyCanvas production build and the tunnel URL.
-4. Open the URL, authenticate with the generated credentials, and create the
-   first HyCanvas account.
+```bash
+cd /kaggle/working/humanforge-studio
+git pull --ff-only
+bash scripts/kaggle-stop.sh
+./run.sh --kaggle
+```
 
-Services start detached, so the notebook cell returns after printing the URL
-and credentials. Stop them with `bash scripts/kaggle-stop.sh`. To keep a
-supervised foreground process instead, set
-`HUMANFORGE_KAGGLE_FOREGROUND=1`.
+Enable **GPU T4 x2** and Internet in Kaggle's session settings. A CPU notebook
+cannot be converted into a GPU notebook by a model setting. The launcher prints
+the actual `nvidia-smi` output; missing GPUs are reported, not hidden.
 
-`--download-models` additionally installs the neural runtime and downloads the
-12B humanizer, detector and Bonsai checkpoint. Model downloads are resumable.
+The launcher updates the pinned HyCanvas integration and rebuilds it when the
+integration changes. It builds the Prism CUDA backend when an NVIDIA runtime is
+available. Services detach after startup, and the printed URLs remain usable
+until the notebook stops. Logs are in `logs/`. Stop with
+`bash scripts/kaggle-stop.sh`.
 
-### Live output in a notebook
-
-IPython's `%%bash` magic can buffer output until the process exits. For live
-progress during the long first build, use a Python cell:
+The first build is substantial. For live notebook output use Python:
 
 ```python
 import os, subprocess
 proc = subprocess.Popen(
-    ["bash", "-lc", "cd humanforge-studio && ./run.sh --kaggle"],
+    ["bash", "-lc", "cd /kaggle/working/humanforge-studio && ./run.sh --kaggle"],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     env={**os.environ, "PYTHONUNBUFFERED": "1"},
 )
-for line in iter(proc.stdout.readline, ""):
+for line in proc.stdout:
     print(line, end="", flush=True)
 print("exit code:", proc.wait())
 ```
 
-Logs are also written under `logs/` (`writer.log`, `gateway.log`,
-`cloudflared.log`, `hycanvas.log`).
+## No viewer login (public shared workspace)
 
-## Services and persistence
+As requested, the Kaggle default is `HUMANFORGE_ACCESS=public`:
 
-- `scripts/kaggle.sh` supervises the writer, gateway, tunnel and HyCanvas.
-- Logs are written to `logs/`.
-- Gateway credentials and the database password are generated once in
-  `.env.kaggle` (mode 0600). Do not commit this file.
-- HyCanvas storage is in `data/hycanvas-storage`; writing history is in
-  `data/history.db`; model caches are in `data/models`.
-- Kaggle storage is ephemeral. Download or persist these files between sessions.
-- Quick-tunnel URLs are temporary and change when the tunnel restarts.
+- no gateway username/password prompt;
+- no API key needed for the public model downloads;
+- the gateway creates/signs into a single shared HyCanvas owner internally;
+- **anyone with the tunnel URL can read/edit shared documents, use GPUs and
+  change app settings**. A random tunnel address is not authentication.
 
-## Security
+Do not put private documents into this public mode. Existing HyCanvas accounts
+and designs are not deleted; the new shared account is separate from them.
+Database credentials and HyCanvas's JWT signing secret still exist internally
+in `.env.kaggle`; they are not viewer login requirements. Gated Hugging Face
+repositories can still require a Hugging Face token; this app cannot bypass
+the model publisher's access policy.
 
-The gateway binds to loopback and requires Basic Auth on every route, including
-WebSockets. Do not expose port 8790 directly. Basic Auth protects the tunnel
-entry point; HyCanvas still has its own account system. Use a named Cloudflare
-tunnel and Cloudflare Access for a long-lived deployment.
+## Models: configure, download, load
 
-The gateway does not make model endpoints public. Custom OpenAI-compatible
-model servers should also bind to loopback on Kaggle.
+Starting the website does **not** download or load weights.
 
-## HyCanvas integration
+Open **Models & GPUs**:
 
-The launcher clones HyCanvas at commit
-`1d253dc6f6e6e8baff49d5dbff44f11058e4e50d`, applies
-`integrations/hycanvas/apply.py`, and runs `npm run build:dist`.
+1. The default humanizer is verified from the local app's author:
+   `jialinyyzz/humanizer-GGUF` / `humanizer-12b-IQ2_XS-QAT.gguf` (about 3.9 GB).
+   You may choose another verified checkpoint. Mistral NeMo is listed only as
+   an optional paraphrasing model, never silently used for humanizing.
+2. Enable downloads, download the selected file, and press **Load GPU**.
+3. Inspect the runtime state and its log message. A model is called loaded only
+   after the process is healthy and its log confirms GPU layer offload.
+4. **Unload** stops that managed process and frees its VRAM.
 
-The Humanizer rail:
+Managed GGUF inference uses Prism's CUDA `llama-server`, not an ordinary
+CPU-only `llama-cpp-python` wheel. It requests Q4_0 KV cache. It does not change
+a 4-bit weight file into a 2-bit one: weight quantization is whatever exact GGUF
+you select. Architecture and quantization support must be checked for the
+specialised checkpoint before claiming it works.
 
-- accepts one unlocked text element with uniform inline styling;
-- calls the writing API's `/api/humanize` endpoint on the same origin;
-- shows the proposed text before changing the design;
-- verifies that the selection and content have not changed during the request;
-- applies through HyCanvas's undoable `setText` operation.
+There is one managed generative model per GPU at a time. Humanizer/paraphraser
+use GPU 0 by default; writing tools use GPU 1. Requests and eviction share a
+lock. Loading another tool on the same GPU unloads the old one after its active
+request finishes. This does not evict unmanaged Transformers processes.
 
-The integration and the modified HyCanvas build are AGPL-3.0. Keep the
-corresponding source available when hosting the modified application.
-
-## Custom models
-
-Set these in `.env` before launching:
+If the CUDA binary is missing:
 
 ```bash
-HUMANFORGE_HUMANIZER_URL=http://127.0.0.1:8080
-HUMANFORGE_HUMANIZER_MODEL=your-model
-HUMANFORGE_GRAMMAR_URL=http://127.0.0.1:8081
-HUMANFORGE_GRAMMAR_MODEL=grammar-model
-HUMANFORGE_SUMMARIZER_URL=http://127.0.0.1:8082
-HUMANFORGE_SUMMARIZER_MODEL=summarizer-model
-HUMANFORGE_WRITER_URL=http://127.0.0.1:8083
-HUMANFORGE_WRITER_MODEL=bonsai
+bash scripts/build_prism_llama.sh
 ```
 
-The UI's model selector chooses the 12B checkpoint, Bonsai, or the configured
-humanizer endpoint. Grammar, summarizer and writer endpoints are independent.
-The default registry uses separate Bonsai checkpoints (4B grammar, 8B
-summarizer, 8B writer) with ternary GGUF weights and Q4_0 KV cache.
+For the detector or Transformers paraphraser, install `requirements-models.txt`
+inside Kaggle. `./run.sh --download-models` fetches the verified 3.9 GB humanizer,
+default writing tools and detector, not the 24 GB optional paraphraser. The
+humanizer uses the author's exact native completion wrapper and sampling.
 
-## Verification
+## PDF workflows
 
-The repository tests cover gateway authentication/routing, PDF original-asset
-preservation, engine behavior and API contracts. The pinned HyCanvas frontend
-and production binary were also built successfully with the Humanizer panel.
-A live Kaggle GPU/tunnel run still needs to be performed on your Kaggle account;
-this repository does not claim that a public tunnel is currently running.
+### Full design editor
+
+Open the design editor and choose the **PDF** rail tab:
+
+- **Upload PDF** imports editable horizontal text spans with detected font,
+  size, colour and weight. Page artwork becomes a locked raster backdrop.
+- Select a text element and open **Humanizer** to preview and apply a
+  selective edit through the normal undo history.
+- **Download design as PDF** opens HyCanvas's export dialog. Choose PDF and
+  the imported pages. You can also download the untouched original.
+
+This is not lossless vector-PDF import: artwork is rasterised, missing fonts
+may substitute, rotated text stays in the backdrop and scans are images (no
+OCR). Ordinary HyCanvas PDF export may itself rasterise the finished design.
+
+### Humanizer Lab
+
+**Upload document** uploads a PDF to Kaggle and extracts its text boxes. Humanizing
+the PDF runs a background job box by box, so the free tunnel does not have to
+hold a multi-minute POST open. **Download** preserves the original
+file and its assets, but refuses edits that cannot be placed safely (overflow,
+unsupported fonts, rotation or mixed styling). Use the design editor for manual
+layout work instead of silently damaging the PDF.
+
+## Verification boundary
+
+Tests cover lifecycle decisions, fresh GPU probes, explicit model failures,
+public/shared gateway behavior, exact-file cache checks, PDF preservation and
+canvas-backdrop extraction. The updated HyCanvas frontend compiles with the
+PDF rail and upgraded store. Actual CUDA loading and quality for the verified
+specialised humanizer still require a live Kaggle GPU session. They are not
+claimed as tested on this development Mac.

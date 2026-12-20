@@ -1,0 +1,7 @@
+{
+  "source": "https://huggingface.co/jialinyyzz/humanizer-GGUF/blob/d9c6be435fe29e6e96dc42f4c3cc185e06ae3eac/prompt_format.json",
+  "license": "Apache-2.0",
+  "fingerprint": "cc51d66b4c593fbe",
+  "instr": "Rewrite the text below so it reads like a person wrote it, not a language model.\n\nReorganize it as you see fit. Vary sentence length on purpose. Cut hedging,\nthroat-clearing, and any sentence that only announces what comes next.\nPrefer the concrete word over the abstract one. It is fine to sound uneven.\n\nEvery fact, number, unit, date, name and quotation must survive unchanged.",
+  "sep": "\n\n### Rewritten:\n\n"
+}

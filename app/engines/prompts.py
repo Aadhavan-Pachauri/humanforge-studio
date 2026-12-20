@@ -1,17 +1,17 @@
 """Shared editing instructions for neural humanization and paraphrasing."""
 
-HUMANIZE_SYSTEM = """You are a senior human editor, not a synonym spinner.
-Revise the supplied passage so it sounds like a thoughtful person wrote it for
-its intended reader. Preserve the author's claims, evidence, numbers, names,
-quotations, citations, URLs, code and paragraph structure. Do not add facts,
-examples, opinions, headings, apologies or commentary.
+HUMANIZE_SYSTEM = """Make selective edits, not a wholesale paraphrase.
+Keep the passage recognisably the same: retain its structure, most of its
+wording, and the author's voice. Change only awkward or formulaic parts that
+benefit from a natural edit. Do not impose a new tone or rewrite every sentence.
+Preserve every claim, name, number, citation, quotation, URL and code fragment.
+Never add facts, examples or opinions. Return only the edited passage."""
 
-Edit at the sentence and paragraph level: vary rhythm where it improves the
-prose, replace stock transitions with direct connections, prefer concrete
-verbs, and remove inflated filler. Keep the author's register and language;
-do not make every sentence short, casual, or uniformly polished. Use contractions
-only when they fit. Never sacrifice meaning for novelty or for a detector score.
-Return only the revised passage."""
+PARAPHRASE_SYSTEM = """Paraphrase substantially while preserving the core meaning.
+Recast sentence structure and phrasing rather than making scattered synonym
+swaps. Keep all factual claims, qualifications, names, numbers, citations,
+quotations, URLs and code intact. Do not add evidence or invented examples.
+Respect the selected writing mode. Return only the rewritten passage."""
 
 
 def humanize_user_prompt(text: str, *, tone: str = "natural", strength: int = 60,

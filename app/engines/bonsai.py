@@ -173,9 +173,11 @@ class BonsaiEngine:
             with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
                 data = json.loads(resp.read().decode())
             return str(data["choices"][0]["message"]["content"]).strip()
-        llm = self._load_local()
-        out = llm.create_chat_completion(messages=messages, max_tokens=max_tokens, temperature=temperature)
-        return str(out["choices"][0]["message"]["content"]).strip()
+        # Use the compiled Prism CUDA backend, never an accidentally CPU-only
+        # pip wheel. The runtime pool reports download/load/offload separately.
+        from app.models.runtime import pool
+        key = self.tool if self.tool in {"grammar", "summarizer", "writer", "paraphraser"} else "bonsai"
+        return pool.chat(key, messages, max_tokens=max_tokens, temperature=temperature)
 
     # ------------------------------------------------------------------
     # Grammar: diagnosis with reasons (JSON), verified by the local analyzer.
@@ -202,7 +204,7 @@ class BonsaiEngine:
         data = parse_json_object(raw)
         local = suite.grammar_check(text)
         if not data or not str(data.get("corrected") or "").strip():
-            return {**local, "engine": f"{self.name} (fallback)"}
+            raise ModelNotReady("The grammar model did not return the required diagnosis JSON.", "Review the chosen checkpoint and model response format; no rule-only answer was substituted.")
         issues = locate_issues(text, data.get("issues") or [])
         # Merge: neural issues first (they carry reasons), then any local
         # detections the model missed, so nothing is silently dropped.
@@ -256,6 +258,8 @@ class BonsaiEngine:
             )
             combined = suite.cleanup_spacing(raw) or combined
         local = suite.summarize_text(text, level)
+        if not combined.strip():
+            raise ModelNotReady("The summarizer returned an empty response.", "Check its runtime log and context settings.")
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", combined) if s.strip()]
         return {
             "summary": combined or local["summary"],
@@ -334,8 +338,7 @@ class BonsaiEngine:
                 sections.append({"heading": heading, "text": body})
                 context += f"\n{heading}: {body[:600]}"
         if not sections:
-            local = suite.write_article(topic, tone, length, seed)
-            return {**local, "engine": "local-fallback"}
+            raise ModelNotReady("The writer returned no draft sections.", "Inspect the model runtime instead of using a template as an AI answer.")
         text = "\n\n".join(f"{s['heading']}\n{s['text']}" for s in sections)
         return {
             "title": topic.strip().capitalize()[:90],

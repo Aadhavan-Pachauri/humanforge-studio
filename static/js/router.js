@@ -2,7 +2,7 @@
   const { $, $$, HF } = window;
   const view = $("#view");
   async function render() {
-    const hash = location.hash.replace(/^#\/?/, "") || "dashboard";
+    const hash = location.hash.replace(/^#\/?/, "") || "paraphrase";
     const route = hash.split("/")[0];
     const [title, subtitle] = HF.routes[route] || HF.routes.dashboard;
     $("#pageTitle").textContent = title;

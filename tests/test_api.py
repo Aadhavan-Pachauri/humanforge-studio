@@ -13,6 +13,12 @@ def client() -> TestClient:
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def explicit_demo_tests(monkeypatch):
+    """These are functional demo tests, not evidence of neural GPU quality."""
+    monkeypatch.setenv("HUMANFORGE_ENGINE", "mock")
+
+
 AI_TEXT = (
     "Artificial intelligence systems can delve into large volumes of information and foster "
     "a rich tapestry of insights. Moreover, they leverage cutting-edge techniques to streamline "
@@ -135,3 +141,38 @@ def test_spa_serves(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "HumanForge" in r.text
+
+
+def test_pdf_upload_canvas_and_download_end_to_end(client):
+    import fitz
+
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.draw_rect(fitz.Rect(25, 25, 100, 100), fill=(1, 0, 0))
+    page.insert_text((25, 150), 'Original document text', fontname='hebo', fontsize=16)
+    original = pdf.tobytes()
+    uploaded = client.post('/api/document/upload', files={'file':('source.pdf', original, 'application/pdf')})
+    assert uploaded.status_code == 200
+    doc_id = uploaded.json()['id']
+    canvas = client.get(f'/api/document/{doc_id}/canvas')
+    assert canvas.status_code == 200
+    assert canvas.json()['pages'][0]['spans'][0]['text'] == 'Original document text'
+    backdrop = client.get(canvas.json()['pages'][0]['background'])
+    assert backdrop.status_code == 200 and backdrop.content.startswith(b'\x89PNG')
+    assert client.get(f'/api/document/{doc_id}/original.pdf').content == original
+    assert client.post(f'/api/document/{doc_id}/export', json={'format':'pdf'}).content == original
+
+
+def test_background_editor_request_completes_without_sse(client):
+    import time
+
+    response = client.post('/api/writing-jobs', json={'kind':'paraphrase','request':{'text':'This is a clear sentence with an important message.','mode':'fluency'}})
+    assert response.status_code == 200
+    job_id = response.json()['id']
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        row = client.get(f'/api/writing-jobs/{job_id}').json()
+        if row['state'] in {'done', 'error'}:
+            break
+        time.sleep(.01)
+    assert row['state'] == 'done' and row['result']['output']

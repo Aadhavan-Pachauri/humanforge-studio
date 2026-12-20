@@ -3,6 +3,11 @@ from __future__ import annotations
 import os
 import sys
 import time
+from pathlib import Path
+
+# This CLI is invoked by file path, not -m: ensure the project package can
+# be imported from Kaggle's Python regardless of the caller's directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.models import manager
 
@@ -13,7 +18,11 @@ def main(keys: list[str]) -> int:
     specs = []
     for key in keys:
         try:
-            specs.append(manager.get_spec(key))
+            spec = manager.get_spec(key)
+            if not spec.repo:
+                print(f"{key} has no checkpoint selected. Configure it before downloading.", file=sys.stderr)
+                return 2
+            specs.append(spec)
         except KeyError:
             print(f"Unknown model key: {key}", file=sys.stderr)
             return 2
@@ -38,7 +47,7 @@ def main(keys: list[str]) -> int:
         print(f"Downloading {spec.repo} ...", flush=True)
         filename = spec.spec.get("file")
         if filename:
-            hf_hub_download(repo_id=spec.repo, filename=str(filename), cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None)
+            hf_hub_download(repo_id=spec.repo, filename=str(filename), revision=spec.spec.get("revision"), cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None)
         else:
             snapshot_download(repo_id=spec.repo, cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None, resume_download=True)
         print(f"Ready: {spec.key} ({'downloaded' if manager.is_downloaded(spec.repo) else 'check cache'})")

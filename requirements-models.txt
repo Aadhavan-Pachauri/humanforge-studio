@@ -7,7 +7,8 @@ bitsandbytes>=0.43 ; sys_platform == "linux"
 huggingface_hub>=0.24
 safetensors>=0.4
 sentencepiece>=0.2
-llama-cpp-python>=0.3
+# GGUF inference uses the CUDA Prism llama-server built on Kaggle.
+# Do not install an ordinary CPU-only llama-cpp-python wheel as a fallback.
 # Optional image tools for the Document Studio (background removal).
 # rembg>=2.0
 # Optional: embedding-based meaning preservation (falls back to difflib).

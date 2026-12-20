@@ -13,7 +13,7 @@
     routes: {
       dashboard: ["Dashboard", "Everything local: write, check, paraphrase, detect and ship"],
       paraphrase: ["Paraphraser", "QuillBot-style modes with synonyms, strength and local streaming"],
-      humanizer: ["Humanizer Lab", "GAN loop: 12B Q4 generator vs AI discriminator with meaning guard"],
+      humanizer: ["Humanizer Lab", "Selective edits with your specialised checkpoint"],
       detector: ["AI Detector", "Overall AI probability with underlined spans and sentence scores"],
       grammar: ["Grammar Checker", "Spelling, agreement, punctuation and clarity — with one-click fixes"],
       summarizer: ["Summarizer", "Extractive summaries with keyword and sentence evidence"],
@@ -347,18 +347,16 @@
       const pill = $("#enginePill");
       const gpuPill = $("#gpuPill");
       if (pill) {
-        pill.textContent = mode === "mock" ? "demo-local" : sys.cuda_available || gpus.length ? "neural-ready" : "auto · demo ready";
-        pill.className = `pill ${mode === "mock" ? "pill-warn" : "pill-ok"}`;
+        pill.textContent = mode === "mock" ? "explicit demo" : "model required";
+        pill.className = "pill pill-warn";
       }
       if (gpuPill) {
-        gpuPill.textContent = gpus.length ? `${gpus.length}× GPU · ${gpus[0].name}` : "CPU demo · no GPU";
-        gpuPill.title = gpus.length ? gpus.map((g) => `GPU ${g.index}: ${g.memory_free_mb} MB free`).join("\n") : "No NVIDIA GPU detected. The local engine still runs fully.";
+        gpuPill.textContent = gpus.length ? `${gpus.length} GPU visible` : "No GPU telemetry";
+        gpuPill.title = sys.gpu_diagnostics?.message || "Open Models & GPUs for details.";
       }
       const side = $("#sideEngineText");
       if (side) {
-        side.textContent = sys.readiness?.humanizer_downloaded
-          ? "12B Q4 humanizer is downloaded. Neural mode will engage automatically; the demo engine remains as fallback."
-          : "Local demo engine runs anywhere. Download the 12B Q4 models from Models & GPUs for neural mode.";
+        side.textContent = "Models & GPUs shows the actual checkpoint, download and GPU-load state. The specialised humanizer must be configured explicitly.";
       }
     } catch {
       const pill = $("#enginePill");
@@ -369,50 +367,7 @@
 
   // Setup wizard modal
   function openSetupWizard() {
-    const root = $("#modalRoot");
-    let step = 1;
-    const steps = ["Engine", "Hardware", "Models", "Privacy"];
-    function render() {
-      let body = "";
-      if (step === 1) {
-        body = `<h3>How should HumanForge run?</h3><div class="choice-grid">
-          <label class="choice"><input type="radio" name="wz-engine" value="auto" checked> <strong>Auto (recommended)</strong><p class="muted">Use the 12B Q4 models when downloaded; otherwise use the instant local demo engine.</p></label>
-          <label class="choice"><input type="radio" name="wz-engine" value="mock"> <strong>Local demo only</strong><p class="muted">No downloads. Every tool still works with transparent local algorithms.</p></label>
-          <label class="choice"><input type="radio" name="wz-engine" value="real"> <strong>Neural only</strong><p class="muted">Require real models and fail loudly if weights are missing.</p></label>
-        </div>`;
-      } else if (step === 2) {
-        body = `<h3>Dual-T4 allocation</h3><div class="choice-grid">
-          <label class="choice"><input type="radio" name="wz-gpu" value="dedicated" checked> <strong>One model per T4</strong><p class="muted">Humanizer on GPU 0, detector on GPU 1. Best throughput for the GAN loop.</p></label>
-          <label class="choice"><input type="radio" name="wz-gpu" value="split"> <strong>Shard humanizer</strong><p class="muted">Split the 12B generator across both T4s for maximum context headroom.</p></label>
-        </div><p class="muted">On a laptop with no GPU this is saved for later — nothing breaks.</p>`;
-      } else if (step === 3) {
-        body = `<h3>Download models on demand</h3><p class="muted">Weights are never committed to Git. Fetch them when you are ready, or keep the instant demo engine.</p><div class="code">./run.sh --download-models\n# humanizer  mistralai/Mistral-Nemo-Instruct-2407  ~24.5 GB download, ~7.6 GB VRAM in Q4\n# detector   desklib/ai-text-detector-v1.01        ~0.9 GB</div><label class="row" style="margin-top:12px"><input type="checkbox" id="wz-allow"> Allow in-app downloads from the Models page</label>`;
-      } else {
-        body = `<h3>Private by design</h3><p class="muted">Text, history and settings stay in <span class="kbd">data/</span> on this machine. There is no telemetry and no cloud account. Hover any setting for 3 seconds to see a plain-English explanation before you trust it.</p><p class="muted">Restart the server after changing checkpoint or GPU-allocation settings.</p>`;
-      }
-      root.innerHTML = `<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Setup wizard"><div class="modal">
-        <div class="space-between"><div><h2>HumanForge setup wizard</h2><p class="muted">Four steps. Everything is reversible in Settings.</p></div><button class="icon-btn" id="wzClose" type="button" aria-label="Close wizard">×</button></div>
-        <div class="wizard-steps">${steps.map((s, i) => `<div class="wizard-step ${i + 1 === step ? "active" : ""}">${i + 1}. ${s}</div>`).join("")}</div>
-        ${body}
-        <div class="row" style="justify-content:space-between;margin-top:20px">
-          <button class="btn btn-ghost" id="wzBack" type="button" ${step === 1 ? "disabled" : ""}>Back</button>
-          <div class="row">${step < 4 ? `<button class="btn btn-primary" id="wzNext" type="button">Continue</button>` : `<button class="btn btn-primary" id="wzDone" type="button">Finish setup</button>`}</div>
-        </div></div></div>`;
-      $("#wzClose")?.addEventListener("click", close);
-      const back = $("#wzBack"); if (back) back.onclick = () => { step--; render(); };
-      const next = $("#wzNext"); if (next) next.onclick = () => { step++; render(); };
-      const done = $("#wzDone"); if (done) done.onclick = async () => {
-        try {
-          await HF.api("/api/settings", { method: "PUT", body: { values: { "models.allow_download": !!$("#wz-allow")?.checked } } });
-          localStorage.setItem("hf_setup_done", "1");
-          HF.toast("Setup saved. Open Models & GPUs when you want the neural weights.", "ok");
-          location.hash = "#/models";
-        } catch (e) { HF.toast(e.message, "error"); }
-        close();
-      };
-    }
-    function close() { root.innerHTML = ""; }
-    render();
+    location.hash = '#/models';
   }
   HF.openSetupWizard = openSetupWizard;
   $("#openSetupBtn")?.addEventListener("click", openSetupWizard);
@@ -420,9 +375,5 @@
   document.addEventListener("DOMContentLoaded", async () => {
     await HF.loadSettings();
     await refreshSystem();
-    if (!localStorage.getItem("hf_setup_done")) {
-      // Gentle first-run nudge after the dashboard paints.
-      setTimeout(() => { if (!localStorage.getItem("hf_setup_done")) openSetupWizard(); }, 600);
-    }
   });
 })();

@@ -38,15 +38,15 @@ not falsely reimplemented in the writing suite.
 
 | Behavior | Implementation |
 |---|---|
-| Paraphrase modes and strength | `suite.MODES`, sentence-aware local engine, 12B/Bonsai/custom neural runtimes |
+| Paraphrase modes and strength | `suite.MODES`, a separate paraphraser runtime, context-aware instructions; rules are explicit demo only |
 | Grammar score, categorized issues and reasons | Local analyzer plus structured Bonsai grammar diagnosis; configured grammar endpoint supported |
 | AI detector percentage and highlighted spans | Demo detector, DeBERTa classifier, or LLM judge |
-| Summaries at different lengths | Extractive fallback plus Bonsai map-reduce; configured summarizer endpoint supported |
+| Summaries at different lengths | Bonsai map-reduce or configured summarizer endpoint; extractive engine is explicit demo only |
 | “Make it better” rewrite | `/api/writer/rewrite` using the configured writer/Bonsai runtime |
 | Drafting | Section-by-section Bonsai drafting with continuity context |
 | Similarity checking | Local five-gram comparison plus explicit OpenAlex title/abstract searches |
 | Citations | APA/MLA/Chicago/IEEE/Vancouver formatting, bibliography, OpenAlex DOI lookup |
-| Translation | Dictionary fallback plus configured neural translation |
+| Translation | Neural runtime; dictionary engine is explicit demo only |
 
 ## Bonsai / PrismML — verified checkpoints
 
@@ -59,7 +59,8 @@ repositories include:
 
 The registry uses separate checkpoints: `Ternary-Bonsai-2-4B-Q2_0.gguf` for
 grammar, `Bonsai-8B.gguf` for summarization, and `Ternary-Bonsai-8B-Q2_0.gguf`
-for writing. The runtime requests Q4_0 KV cache (`cache_type_k/v="q4_0"` in
-llama.cpp, or the corresponding llama-server flags). The 12B Mistral-Nemo
-checkpoint remains the default heavyweight humanizer; Bonsai and custom
-OpenAI-compatible endpoints are selectable alternatives.
+for writing. The managed Prism CUDA runtime requests Q4_0 KV cache. Mistral
+NeMo is only an optional paraphrasing checkpoint. The specialised humanizer
+uses `jialinyyzz/humanizer-GGUF` / `humanizer-12b-IQ2_XS-QAT.gguf` with its
+author's native completion prompt. See `PRODUCT_RESEARCH.md` for the verified
+app/model match and public product workflows.

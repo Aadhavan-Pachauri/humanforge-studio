@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-density="comfortable">
+<html lang="en" data-theme="light" data-density="comfortable">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,16 +8,17 @@
   <meta name="description" content="Local QuillBot-class writing suite with paraphraser, grammar, detector, summariser, writer, citations, plagiarism, translator and a dual-GPU GAN humanizer lab." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a45'/%3E%3Cpath d='M18 14v36M46 14v36M18 32h28' stroke='%23211107' stroke-width='8' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="stylesheet" href="/static/css/writing-workspace.css" />
+  <link rel="preload" as="font" href="/static/assets/fonts/jakarta-latin.woff2" type="font/woff2" crossorigin />
 </head>
 <body>
   <a class="skip-link" href="#view">Skip to workspace</a>
   <div id="app" class="app">
-    <aside class="sidebar" id="sidebar" aria-label="Primary">
       <a class="brand" href="#/dashboard" aria-label="HumanForge home">
         <span class="brand-mark" aria-hidden="true">H</span>
         <span><strong>HumanForge</strong><small>LOCAL WRITING SUITE</small></span>
       </a>
-
+    <aside class="sidebar" id="sidebar" aria-label="Primary">
       <nav class="nav" id="mainNav">
         <p class="nav-label">Workspace</p>
         <a href="#/dashboard" data-route="dashboard"><span class="ico">▦</span> Dashboard</a>
@@ -43,8 +44,9 @@
 
       <div class="side-card">
         <div class="side-card-head"><span>Engine</span><span id="enginePill" class="pill pill-warn">checking…</span></div>
-        <p id="sideEngineText" class="muted small">Local demo engine runs anywhere. Download the 12B Q4 models for neural mode.</p>
-        <button class="btn btn-primary btn-block" id="openSetupBtn" type="button">Run setup wizard</button>
+        <p id="sideEngineText" class="muted small">Select your real checkpoint, download its weights and load it on Kaggle. No hidden CPU-rule fallback.</p>
+        <button class="btn btn-primary btn-block" id="openSetupBtn" type="button">Configure models</button>
+        <a class="btn btn-ghost btn-block" href="/editor">Full design editor</a>
         <button class="btn btn-ghost btn-block" id="importBtn" type="button">Import document</button>
         <input id="importFile" type="file" accept=".txt,.md,.csv,.json" hidden />
       </div>
@@ -72,8 +74,8 @@
       <main id="view" class="view" tabindex="-1" aria-live="polite"></main>
 
       <footer class="footer">
-        <span>HumanForge runs 100% locally. Your text never leaves this machine unless you enable model downloads.</span>
-        <span class="muted">Dual-T4 ready · 12B Q4 humanizer · GAN detector loop</span>
+        <span>Kaggle-hosted shared workspace. Anyone with the public tunnel URL can access documents and use compute.</span>
+        <span class="muted">Humanizing requires a selected specialised checkpoint.</span>
       </footer>
     </div>
   </div>
@@ -83,6 +85,7 @@
   <div id="toastRoot" class="toast-root" aria-live="polite"></div>
 
   <script src="/static/js/app.js"></script>
+  <script src="/static/js/writing-editor.js"></script>
   <script src="/static/js/pages/dashboard.js"></script>
   <script src="/static/js/pages/paraphrase.js"></script>
   <script src="/static/js/pages/humanizer.js"></script>

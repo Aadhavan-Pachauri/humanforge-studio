@@ -12,24 +12,43 @@ known_process() {
      "$command" == *"cloudflared"* || "$command" == *"hycanvas"* ]]
 }
 
-if [[ ! -s "$PIDFILE" ]]; then
-  echo "No running HumanForge Kaggle services (missing $PIDFILE)."
-  exit 0
+PIDS=()
+if [[ -s "$PIDFILE" ]]; then
+  mapfile -t PIDS < "$PIDFILE"
 fi
-
-mapfile -t PIDS < "$PIDFILE"
 for pid in "${PIDS[@]}"; do
   [[ "$pid" =~ ^[0-9]+$ ]] || continue
   if known_process "$pid"; then
     kill "$pid" 2>/dev/null || true
   fi
 done
-sleep 1
+# Give uvicorn's shutdown hook time to release managed GPU processes.
+for _ in {1..12}; do
+  alive=0
+  for pid in "${PIDS[@]}"; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    if known_process "$pid"; then alive=1; fi
+  done
+  [[ "$alive" == 0 ]] && break
+  sleep 1
+done
 for pid in "${PIDS[@]}"; do
   [[ "$pid" =~ ^[0-9]+$ ]] || continue
   if known_process "$pid"; then
     kill -9 "$pid" 2>/dev/null || true
   fi
+done
+# A crashed API may leave a model server behind. Stop only our own recorded
+# llama-server children, never unrelated NVIDIA/Python processes.
+for pidfile in "${HUMANFORGE_DATA_DIR:-$ROOT/data}"/runtime/*.pid; do
+  [[ -f "$pidfile" ]] || continue
+  pid="$(cat "$pidfile")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || continue
+  command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  if [[ "$command" == *"$ROOT/third_party/llama.cpp/build/bin/llama-server"* ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidfile"
 done
 rm -f "$PIDFILE"
 echo "Stopped HumanForge Kaggle services."

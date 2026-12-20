@@ -15,7 +15,6 @@ def torch_available() -> bool:
     return importlib.util.find_spec("torch") is not None
 
 
-@lru_cache(maxsize=1)
 def gpu_info() -> list[dict]:
     """Parse nvidia-smi. Returns [] on machines without NVIDIA GPUs."""
     if not shutil.which("nvidia-smi"):
@@ -51,6 +50,21 @@ def gpu_info() -> list[dict]:
         return gpus
     except Exception:
         return []
+
+
+def gpu_diagnostics() -> dict:
+    """Fresh NVIDIA telemetry, with an explicit failure reason rather than CPU fiction."""
+    executable = shutil.which("nvidia-smi")
+    gpus = gpu_info()
+    reason = None
+    if not executable:
+        reason = "nvidia-smi is unavailable. In Kaggle, select Settings > Accelerator > GPU T4 x2, then restart the session."
+    elif not gpus:
+        reason = "nvidia-smi returned no usable GPU telemetry. Check the notebook accelerator and NVIDIA driver output."
+    else:
+        reason = "GPU hardware is visible. Zero utilisation when idle does not mean zero GPUs; load a model to allocate VRAM."
+    return {"gpus": gpus, "gpu_count": len(gpus), "nvidia_smi": bool(executable),
+            "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"), "message": reason}
 
 
 def system_info() -> dict:

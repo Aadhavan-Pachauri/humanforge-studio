@@ -5,20 +5,36 @@
 # ---------------------------------------------------------------------------
 
 humanizer:
-  id: mistralai/Mistral-Nemo-Instruct-2407
-  params_b: 12.2
-  architecture: Mistral
-  role: generator
-  quantization: nf4
-  dtype: float16
-  size_gb: 7.6          # VRAM after 4-bit NF4 quantization
-  download_gb: 24.5    # fp16 checkpoint stored in the HF cache
-  max_context: 128000
+  id: jialinyyzz/humanizer-GGUF
+  file: humanizer-12b-IQ2_XS-QAT.gguf
+  revision: d9c6be435fe29e6e96dc42f4c3cc185e06ae3eac
+  name: Humanizer 12B (IQ2_XS QAT)
+  params_b: 12
+  download_gb: 3.894
+  quantization: IQ2_XS-QAT (2-bit mixed precision)
   license: Apache-2.0
-  trust_remote_code: false
+  prompt_format: humanizer-native
+  backend: llama-cpp
+  role: selective-humanization
+  gpu: 0
+  context: 8192
   notes: >
-    12B-class instruction model. Loaded in 4-bit NF4 (double quant) so it fits
-    comfortably on one T4, or shards across two with device_map="auto".
+    Specialised 12B fine-tune used by sgaofen/humanizer-local-model. Exact
+    2-bit QAT GGUF from the author's repository, about 3.9 GB. Uses the
+    author's text-completion prompt and sampling, NOT a generic chat prompt.
+    The author reports possible fact and formatting changes; always review.
+
+paraphraser:
+  id: mistralai/Mistral-Nemo-Instruct-2407
+  role: paraphrasing
+  backend: transformers
+  params_b: 12.2
+  quantization: nf4
+  download_gb: 24.5
+  license: Apache-2.0
+  notes: >
+    General instruction model for substantial paraphrasing, NOT a specialised
+    humanizer. Optional large download. May be replaced with a GGUF checkpoint.
 
 detector:
   # Fast, calibrated token/sentence classifier. Produces the underlined spans.
@@ -65,8 +81,8 @@ grammar:
   file: Ternary-Bonsai-2-4B-Q2_0.gguf
   role: grammar-correction
   backend: llama-cpp
-  params_b: 8.0
-  quantization: ternary-1bit-gguf
+  params_b: 4.0
+  quantization: Q2_0
   kv_cache: q4_0
   size_gb: 1.2
   download_gb: 1.2

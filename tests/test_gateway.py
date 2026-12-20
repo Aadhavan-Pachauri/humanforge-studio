@@ -56,3 +56,54 @@ async def test_gateway_requires_auth_and_proxies_routes():
         await client.close()
         await design_server.close()
         await writer_server.close()
+
+
+@pytest.mark.asyncio
+async def test_public_gateway_needs_no_username_password_or_key(monkeypatch):
+    monkeypatch.delenv("HUMANFORGE_SHARED_DESIGN_PASSWORD", raising=False)
+    writer = web.Application()
+    writer.router.add_get('/api/health', lambda request: web.json_response({"ok": True}))
+    upstream = TestServer(writer)
+    await upstream.start_server()
+    client = TestClient(TestServer(create_app('', '', str(upstream.make_url('/')), str(upstream.make_url('/')))))
+    await client.start_server()
+    try:
+        response = await client.get('/api/health')
+        assert response.status == 200
+        assert (await response.json())["ok"] is True
+        assert "WWW-Authenticate" not in response.headers
+        health = await client.get('/__workspace_health')
+        assert (await health.json())["access"] == "public"
+    finally:
+        await client.close()
+        await upstream.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_design_session_is_internal(monkeypatch):
+    monkeypatch.setenv('HUMANFORGE_SHARED_DESIGN_PASSWORD', 'internal-not-a-viewer-password')
+    async def login(request):
+        payload = await request.json()
+        assert payload['password'] == 'internal-not-a-viewer-password'
+        response = web.json_response({"ok": True})
+        response.set_cookie('session', 'private-test-session')
+        return response
+    async def me(request):
+        assert request.cookies.get('session') == 'private-test-session'
+        return web.json_response({"name": "Shared workspace"})
+    design = web.Application()
+    design.router.add_post('/api/v1/auth/login', login)
+    design.router.add_get('/api/v1/me', me)
+    server = TestServer(design)
+    await server.start_server()
+    client = TestClient(TestServer(create_app('', '', str(server.make_url('/')), str(server.make_url('/')))))
+    await client.start_server()
+    try:
+        response = await client.get('/api/v1/me')
+        assert response.status == 200
+        assert not response.cookies  # no API token is requested from the visitor
+        redirect = await client.get('/login', allow_redirects=False)
+        assert redirect.status == 302 and redirect.headers['Location'] == '/dashboard'
+    finally:
+        await client.close()
+        await server.close()

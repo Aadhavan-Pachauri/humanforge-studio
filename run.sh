@@ -93,7 +93,16 @@ fi
 
 mkdir -p data
 
+export HUMANFORGE_GPU_MODE="$GPU_MODE"
+export HUMANFORGE_ALLOW_DOWNLOAD="$ALLOW_DL"
+export HUMANFORGE_PYTHON="$(command -v "$PYBIN" || echo "$ROOT/$PYBIN")"
+if [[ "$MODE" == "demo" ]]; then
+  export HUMANFORGE_ENGINE=mock
+elif [[ "$MODE" == "real" || "$KAGGLE" == "1" ]]; then
+  export HUMANFORGE_ENGINE=real
+fi
 if [[ "$KAGGLE" == "1" ]]; then
+  export HUMANFORGE_REQUIRE_CUDA=1
   exec bash "$ROOT/scripts/kaggle.sh"
 fi
 

@@ -121,6 +121,28 @@ def test_pdf_original_assets_are_preserved():
     assert "Short edit" in result[0].get_text()
 
 
+def test_pdf_canvas_keeps_artwork_and_editable_span_styles():
+    import fitz
+
+    from app.core import pdf_studio
+
+    source = fitz.open()
+    page = source.new_page(width=300, height=300)
+    page.draw_rect(fitz.Rect(20, 20, 100, 100), color=(1, 0, 0), fill=(1, 0, 0))
+    page.insert_text((20, 150), 'Editable words', fontsize=16, fontname='hebo', color=(0, .5, 0))
+    doc = pdf_studio.extract_pdf(source.tobytes(), 'canvas.pdf')
+    canvas = pdf_studio.canvas_document(doc)
+    span = canvas['pages'][0]['spans'][0]
+    assert span['text'] == 'Editable words'
+    assert span['size'] == 16 and 'Bold' in span['font']
+    background = pdf_studio.page_background(doc, 0)
+    pixmap = fitz.Pixmap(str(background))
+    assert pixmap.pixel(50, 50)[0] > 200  # red artwork remains in the raster
+    assert pixmap.pixel(50, 50)[1] < 60
+    original = fitz.open(str(pdf_studio._original_pdf_path(doc['id'])))  # noqa: SLF001
+    assert 'Editable words' in original[0].get_text()  # extraction never edits source
+
+
 def test_web_similarity_phrase_selection_and_overlap():
     from app.core.web_similarity import _overlap, search_phrases
 

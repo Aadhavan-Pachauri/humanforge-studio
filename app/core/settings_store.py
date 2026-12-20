@@ -249,7 +249,7 @@ SCHEMA: list[dict[str, Any]] = [
         "key": "interface.theme",
         "label": "Theme",
         "type": "select",
-        "default": "dark",
+        "default": "light",
         "options": [
             {"value": "dark", "label": "Dark"},
             {"value": "light", "label": "Light"},
@@ -341,6 +341,9 @@ SCHEMA: list[dict[str, Any]] = [
     },
 ]
 
+# These old display-only fields never configured the actual model loader.
+# Configuration now has one source of truth: Models & GPUs / model-overrides.
+SCHEMA = [f for f in SCHEMA if f["key"] not in {"models.humanizer_repo", "models.detector_repo"}]
 FIELDS: dict[str, dict] = {f["key"]: f for f in SCHEMA}
 GROUPS: list[dict] = [
     {"id": "generation", "label": "Generation", "icon": "wand", "description": "How the rewriter builds sentences."},
