@@ -147,18 +147,38 @@ export HUMANFORGE_DESIGN_ORIGIN="http://127.0.0.1:8005"
 export HUMANFORGE_GATEWAY_PORT=8790
 
 PIDS=()
+FOREGROUND="${HUMANFORGE_KAGGLE_FOREGROUND:-0}"
+PIDFILE="$ROOT/logs/pids"
+if [[ -s "$PIDFILE" ]] && kill -0 "$(head -n1 "$PIDFILE")" 2>/dev/null; then
+  echo "==> Stopping services from a previous run"
+  bash "$ROOT/scripts/kaggle-stop.sh" || true
+fi
+: > "$PIDFILE"
 cleanup() {
+  [[ "$FOREGROUND" == "1" ]] || return 0
   trap - EXIT INT TERM
   for pid in "${PIDS[@]:-}"; do kill "$pid" 2>/dev/null || true; done
 }
 trap cleanup EXIT INT TERM
 
+# In detached mode (default), nohup keeps services alive after the notebook
+# cell returns, so its buffered output is actually shown. Stop them with
+# scripts/kaggle-stop.sh or HUMANFORGE_KAGGLE_FOREGROUND=1 to supervise here.
+start_bg() {
+  local name="$1"; shift
+  if [[ "$FOREGROUND" == "1" ]]; then
+    "$@" >> "$ROOT/logs/$name.log" 2>&1 & PIDS+=("$!")
+  else
+    nohup "$@" >> "$ROOT/logs/$name.log" 2>&1 &
+    echo "$!" >> "$PIDFILE"
+  fi
+}
+
 # The writing API and gateway bind to loopback only. The tunnel is the only
 # public path, and every gateway route requires Basic Auth.
-HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 \
-  "$PYBIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8787 \
-  > "$ROOT/logs/writer.log" 2>&1 & PIDS+=("$!")
-"$PYBIN" -m app.gateway > "$ROOT/logs/gateway.log" 2>&1 & PIDS+=("$!")
+start_bg writer env HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 \
+  "$PYBIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8787
+start_bg gateway "$PYBIN" -m app.gateway
 
 for _ in {1..60}; do
   curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1 && break
@@ -175,8 +195,7 @@ if ! command -v cloudflared >/dev/null 2>&1; then
 else
   CLOUDFLARED="$(command -v cloudflared)"
 fi
-"$CLOUDFLARED" tunnel --url http://127.0.0.1:8790 --no-autoupdate \
-  > "$ROOT/logs/cloudflared.log" 2>&1 & PIDS+=("$!")
+start_bg cloudflared "$CLOUDFLARED" tunnel --url http://127.0.0.1:8790 --no-autoupdate
 
 PUBLIC_URL=""
 for _ in {1..90}; do
@@ -202,10 +221,7 @@ LOCAL_STORAGE_PATH=$ROOT/data/hycanvas-storage
 DB_AUTO_MIGRATE=true
 EOF
 mkdir -p "$ROOT/data/hycanvas-storage"
-(
-  cd "$HYC_DIR"
-  exec ./dist/hycanvas > "$ROOT/logs/hycanvas.log" 2>&1
-) & PIDS+=("$!")
+start_bg hycanvas bash -c 'cd "$1" && exec ./dist/hycanvas' _ "$HYC_DIR"
 
 for _ in {1..90}; do
   curl -fsS http://127.0.0.1:8005/healthz >/dev/null 2>&1 && break
@@ -226,17 +242,22 @@ Design app:   $PUBLIC_URL/
 Username:     $HUMANFORGE_GATEWAY_USER
 Password:     $HUMANFORGE_GATEWAY_PASSWORD
 
-Create the first HyCanvas account when prompted. Keep this terminal open.
-Logs are in $ROOT/logs. Stop with Ctrl+C; the tunnel and services stop together.
+Create the first HyCanvas account when prompted.
+Logs: $ROOT/logs
+Stop:  bash $ROOT/scripts/kaggle-stop.sh
+Services keep running after this cell returns (detached with nohup).
 EOF
 
-# Keep the supervisor alive and fail loudly if any service exits.
-while true; do
-  for pid in "${PIDS[@]}"; do
-    if ! kill -0 "$pid" 2>/dev/null; then
-      echo "A service stopped unexpectedly. Inspect logs/ before restarting." >&2
-      exit 1
-    fi
+if [[ "$FOREGROUND" == "1" ]]; then
+  # Keep the supervisor alive and fail loudly if any service exits.
+  while true; do
+    for pid in "${PIDS[@]}"; do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "A service stopped unexpectedly. Inspect logs/ before restarting." >&2
+        exit 1
+      fi
+    done
+    sleep 5
   done
-  sleep 5
-done
+fi
+exit 0

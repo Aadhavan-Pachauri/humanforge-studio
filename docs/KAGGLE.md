@@ -25,8 +25,33 @@ Python, Docker, Node, a GPU, or a model download.
 4. Open the URL, authenticate with the generated credentials, and create the
    first HyCanvas account.
 
+Services start detached, so the notebook cell returns after printing the URL
+and credentials. Stop them with `bash scripts/kaggle-stop.sh`. To keep a
+supervised foreground process instead, set
+`HUMANFORGE_KAGGLE_FOREGROUND=1`.
+
 `--download-models` additionally installs the neural runtime and downloads the
 12B humanizer, detector and Bonsai checkpoint. Model downloads are resumable.
+
+### Live output in a notebook
+
+IPython's `%%bash` magic can buffer output until the process exits. For live
+progress during the long first build, use a Python cell:
+
+```python
+import os, subprocess
+proc = subprocess.Popen(
+    ["bash", "-lc", "cd humanforge-studio && ./run.sh --kaggle"],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+)
+for line in iter(proc.stdout.readline, ""):
+    print(line, end="", flush=True)
+print("exit code:", proc.wait())
+```
+
+Logs are also written under `logs/` (`writer.log`, `gateway.log`,
+`cloudflared.log`, `hycanvas.log`).
 
 ## Services and persistence
 
