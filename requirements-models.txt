@@ -7,6 +7,7 @@ bitsandbytes>=0.43 ; sys_platform == "linux"
 huggingface_hub>=0.24
 safetensors>=0.4
 sentencepiece>=0.2
+llama-cpp-python>=0.3
 # Optional image tools for the Document Studio (background removal).
 # rembg>=2.0
 # Optional: embedding-based meaning preservation (falls back to difflib).

@@ -18,7 +18,12 @@ models-cache/
 # Env / secrets
 .env
 .env.local
+.env.kaggle
 hf_token.txt
+
+# Downloaded third-party applications and build artifacts
+third_party/
+logs/
 
 # OS / editors
 .DS_Store

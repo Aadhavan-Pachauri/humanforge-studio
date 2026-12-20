@@ -2,7 +2,7 @@
 
 ## System overview
 
-HumanForge is a local-first writing studio with two engines per tool:
+HumanForge is a Kaggle-hosted writing studio with two engines per tool and a local development fallback:
 
 1. **Demo engine (always available)** — deterministic, dependency-free algorithms in `app/engines/mock.py` (generator + detector) and `app/engines/suite.py` (grammar, summarizer, paraphrase modes, writer, plagiarism, citations, translator). The product is fully usable with zero downloads.
 2. **Neural engine (on demand)** — a 12B Q4 humanizer + detector classifier (or LLM judge) loaded lazily by `app/engines/registry.py`. Mode `auto` falls back per-call: if weights or torch are missing, the demo engine answers instead of crashing.
@@ -53,9 +53,9 @@ T4 (sm75) has no bf16: compute dtype is fp16, weights NF4 + double quant via bit
 
 ## Deployment
 
-- **Local:** `./run.sh` (venv + deps + uvicorn on 127.0.0.1:8787). `./run.sh --download-models` adds torch/transformers and resumable HF downloads into `data/models`.
-- **Kaggle:** enable Internet + two T4s, clone the repo, run `./run.sh --download-models`, expose the port with your preferred tunnel/proxy, or run headless via the API (`/api/docs`). Nothing in the app path depends on Kaggle specifics.
-- **GitHub:** weights, `.venv`, `data/`, and `.env` are git-ignored; the repo is code + config only.
+- **Kaggle (production):** `./run.sh --kaggle` builds the pinned HyCanvas application with the Humanizer rail, starts PostgreSQL, the writing API and the authenticated gateway, then creates one Cloudflare quick tunnel. See [KAGGLE.md](KAGGLE.md). Nothing needs to run on the viewer's device.
+- **Local development:** `./run.sh` starts only the writing suite on 127.0.0.1:8787. `./run.sh --download-models` adds torch/transformers and resumable HF downloads into `data/models`.
+- **GitHub:** weights, `.venv`, `data/`, third-party checkouts, logs and `.env` are git-ignored; the repo is code + config only.
 
 ## Data & privacy
 

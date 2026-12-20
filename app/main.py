@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as VERSION
 from app.config import STATIC_DIR, settings
-from app.core import history, pdf_studio, settings_store
+from app.core import citations, history, pdf_studio, settings_store, web_similarity
 from app.core.metrics import text_stats
 from app.core.system import gpu_info, torch_available
 from app.engines import registry, suite
@@ -34,22 +34,47 @@ from app.schemas_suite import (
     SettingsPatch,
     SummarizeRequest,
     TranslateRequest,
+    WebSimilarityRequest,
     WriterRequest,
+    WriterRewriteRequest,
 )
 
 app = FastAPI(title="HumanForge Studio", version=VERSION, docs_url="/api/docs", redoc_url=None)
+
+
+@app.exception_handler(ModelNotReady)
+async def model_not_ready_handler(_request: Request, exc: ModelNotReady) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": {"message": str(exc), "hint": exc.hint}})
 
 _ENGINES: dict = {}
 _ENGINES_LOCK = threading.Lock()
 
 
-def _get_engines() -> tuple[GanOrchestrator, object, object]:
+def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
     with _ENGINES_LOCK:
         backend = str(settings_store.get_value("detection.backend", "classifier"))
-        if "gan" not in _ENGINES or _ENGINES.get("backend") != backend:
-            humanizer, detector, gan = registry.build_engines()
-            _ENGINES.update({"gan": gan, "humanizer": humanizer, "detector": detector, "backend": backend})
-        return _ENGINES["gan"], _ENGINES["humanizer"], _ENGINES["detector"]
+        key = f"{backend}:{model}"
+        if key not in _ENGINES:
+            if model == "12b":
+                from app.engines.humanizer import NeuralHumanizer
+
+                humanizer = NeuralHumanizer()
+                _default_h, detector, _default_g = registry.build_engines()
+            elif model == "configured":
+                import os
+
+                if not os.environ.get("HUMANFORGE_HUMANIZER_URL"):
+                    raise ModelNotReady("No custom humanizer endpoint is configured.", "Set HUMANFORGE_HUMANIZER_URL in .env.")
+                humanizer, detector, _default_g = registry.build_engines()
+            elif model == "bonsai":
+                from app.engines.bonsai import BonsaiHumanizer
+
+                humanizer = BonsaiHumanizer()
+                _default_h, detector, _default_g = registry.build_engines()
+            else:
+                humanizer, detector, _default_g = registry.build_engines()
+            _ENGINES[key] = (GanOrchestrator(humanizer, detector), humanizer, detector)
+        return _ENGINES[key]
 
 
 def _humanize_options(req: HumanizeRequest | GanRequest):
@@ -240,7 +265,7 @@ def detect(req: DetectRequest) -> dict:
 def humanize(req: HumanizeRequest) -> dict:
     gan_req = GanRequest(text=req.text, options=req.options, max_rounds=1)
     try:
-        gan, _h, _d = _get_engines()
+        gan, _h, _d = _get_engines(req.model)
         result = gan.run_single(gan_req)
         _maybe_save("humanize", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score}, req.save)
         return result.model_dump()
@@ -251,7 +276,7 @@ def humanize(req: HumanizeRequest) -> dict:
 @app.post("/api/gan")
 def run_gan(req: GanRequest) -> dict:
     try:
-        gan, _h, _d = _get_engines()
+        gan, _h, _d = _get_engines(req.model)
         result = gan.run(req)
         _maybe_save("gan", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score, "rounds": result.accepted_rounds}, req.save)
         return result.model_dump()
@@ -287,7 +312,7 @@ def _stream_events(producer) -> StreamingResponse:
 
 @app.post("/api/gan/stream")
 def run_gan_stream(req: GanRequest) -> StreamingResponse:
-    gan, _h, _d = _get_engines()
+    gan, _h, _d = _get_engines(req.model)
     def producer(progress):
         result = gan.run(req, progress=progress)
         _maybe_save("gan", req.text, result.output, {"before": result.before.overall, "after": result.after.overall, "meaning": result.meaning.score, "rounds": result.accepted_rounds}, req.save)
@@ -308,6 +333,12 @@ def paraphrase_stream(req: ParaphraseRequest) -> StreamingResponse:
 # ----------------------------------------------------------------------
 # QuillBot-class suite
 # ----------------------------------------------------------------------
+
+
+@app.post("/api/plagiarism/web")
+def web_plagiarism(req: WebSimilarityRequest) -> dict:
+    """Search scholarly records only after the user consents to sending excerpts."""
+    return web_similarity.search_openalex(req.text)
 
 
 @app.post("/api/paraphrase")
@@ -338,6 +369,34 @@ def writer(req: WriterRequest) -> dict:
     return result
 
 
+@app.post("/api/writer/rewrite")
+def writer_rewrite(req: WriterRewriteRequest) -> dict:
+    from app.engines.suite_neural import NeuralWriter
+
+    if registry._neural_ready("writer"):
+        try:
+            output = registry._neural("writer", NeuralWriter).rewrite(req.text, tone=req.tone)
+            engine = "Bonsai 8B writer"
+        except Exception as exc:
+            if registry.engine_mode() == "real":
+                raise ModelNotReady(f"Writer model failed: {exc}", "Check the writer model server.") from exc
+            output = registry.paraphrase_smart(req.text, "fluency", 65)["output"]
+            engine = "local-fallback"
+    else:
+        output = registry.paraphrase_smart(req.text, "fluency", 65)["output"]
+        engine = "local-fluency"
+    _maybe_save("writer-rewrite", req.text, output, {"tone": req.tone}, req.save)
+    return {"output": output, "engine": engine}
+
+
+@app.get("/api/citation/lookup")
+def citation_lookup(doi: str) -> dict:
+    try:
+        return citations.lookup_doi(doi)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/citation")
 def citation(req: CitationRequest) -> dict:
     data = req.model_dump()
@@ -364,7 +423,7 @@ def plagiarism(req: PlagiarismRequest) -> dict:
 
 @app.post("/api/translate")
 def translate(req: TranslateRequest) -> dict:
-    result = suite.translate_local(req.text, req.source, req.target)
+    result = registry.translate_smart(req.text, req.source, req.target)
     _maybe_save("translate", req.text, result["translation"], {"source": req.source, "target": req.target}, req.save)
     return result
 
@@ -410,7 +469,7 @@ def humanize_document(doc_id: str, payload: dict) -> dict:
     doc = pdf_studio.load_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    _gan, humanizer, _det = _get_engines()
+    _gan, humanizer, _det = _get_engines(str(payload.get("model", "auto")))
     from app.schemas import HumanizeOptions
 
     options = HumanizeOptions(**payload.get("options", {})) if payload.get("options") else HumanizeOptions()
@@ -467,7 +526,10 @@ def export_document(doc_id: str, payload: dict):
     if fmt == "txt":
         path = pdf_studio.export_text(doc)
         return FileResponse(path, media_type="text/plain", filename=f"{doc.get('title', 'document')}.txt")
-    path = pdf_studio.export_pdf(doc)
+    try:
+        path = pdf_studio.export_pdf(doc)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return FileResponse(path, media_type="application/pdf", filename=f"{doc.get('title', 'document')}.pdf")
 
 

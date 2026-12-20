@@ -2,6 +2,7 @@
 # HumanForge Studio — one-command setup + launch.
 #
 #   ./run.sh                       set up (if needed) and start in demo-capable auto mode
+#   ./run.sh --kaggle              Kaggle-only: HyCanvas + API + Cloudflare tunnel
 #   ./run.sh --download-models     install neural runtime + download 12B Q4 weights
 #   ./run.sh --demo                force local demo engine (no GPU/downloads needed)
 #   ./run.sh --port 9000 --host 0.0.0.0
@@ -13,6 +14,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 MODE="auto"
+KAGGLE=0
 PORT="${HUMANFORGE_PORT:-8787}"
 HOST="${HUMANFORGE_HOST:-127.0.0.1}"
 GPU_MODE="${HUMANFORGE_GPU_MODE:-dedicated}"
@@ -21,6 +23,7 @@ ALLOW_DL="${HUMANFORGE_ALLOW_DOWNLOAD:-0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --kaggle) KAGGLE=1; shift ;;
     --download-models) DOWNLOAD=1; shift ;;
     --demo) MODE="demo"; shift ;;
     --real) MODE="real"; shift ;;
@@ -66,11 +69,15 @@ if [[ "$DOWNLOAD" == "1" ]]; then
   echo "    This is a large download on CUDA hosts. On CPU-only machines it still installs a CPU build."
   "$PIP" install -q -r requirements-models.txt || echo "warning: neural runtime install had issues; demo mode will still work" >&2
   echo "==> Downloading model weights (resumable, cached in data/models)"
-  "$PYBIN" scripts/download_models.py humanizer detector
+  "$PYBIN" scripts/download_models.py humanizer detector grammar summarizer writer
   ALLOW_DL=1
 fi
 
 mkdir -p data
+
+if [[ "$KAGGLE" == "1" ]]; then
+  exec "$ROOT/scripts/kaggle.sh"
+fi
 
 export HUMANFORGE_GPU_MODE="$GPU_MODE"
 export HUMANFORGE_ALLOW_DOWNLOAD="$ALLOW_DL"

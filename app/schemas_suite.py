@@ -34,6 +34,12 @@ class WriterRequest(BaseModel):
     save: bool = True
 
 
+class WriterRewriteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=200_000)
+    tone: str = "natural"
+    save: bool = True
+
+
 class CitationRequest(BaseModel):
     authors: str | list[str] = ""
     year: str = "n.d."
@@ -56,6 +62,11 @@ class PlagiarismRequest(BaseModel):
     sources: list[PlagiarismSource] = Field(default_factory=list)
     include_history: bool = True
     save: bool = True
+
+
+class WebSimilarityRequest(BaseModel):
+    text: str = Field(min_length=20, max_length=200_000)
+    consent: Literal[True]
 
 
 class TranslateRequest(BaseModel):

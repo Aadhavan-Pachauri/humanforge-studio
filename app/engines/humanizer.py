@@ -12,14 +12,7 @@ from app.schemas import HumanizeOptions
 
 from .base import HumanizerEngine, ProgressFn
 from .neural_common import CausalLMHandle, generate_chat, load_causal_lm
-
-_SYSTEM = (
-    "You are HumanForge, an expert human editor. Rewrite the user's text so it reads like a "
-    "skilled human wrote it, while preserving its meaning, facts, numbers, names, citations, "
-    "URLs and structure. Vary sentence length naturally, prefer concrete verbs, and remove "
-    "machine-sounding filler. Never add commentary, headings, or explanations: return only the "
-    "rewritten text."
-)
+from .prompts import HUMANIZE_SYSTEM, humanize_user_prompt
 
 
 def _strip_wrapper(text: str) -> str:
@@ -96,31 +89,17 @@ class NeuralHumanizer(HumanizerEngine):
         feedback: list[dict] | None,
         round_index: int,
     ) -> list[dict]:
-        readability = {
-            "keep": "Keep the original reading level.",
-            "simple": "Prefer plain words and shorter sentences.",
-            "balanced": "Aim for a clear, balanced reading level.",
-            "formal": "Use a more formal register without becoming stiff.",
-        }[options.readability]
-        lines = [
-            f"Voice: {options.tone}.",
-            f"Rewrite strength: {options.strength}/100.",
-            readability,
-        ]
-        if options.preserve_entities:
-            lines.append("Do not change numbers, dates, names, URLs, emails, quotations or code.")
-        if options.keep_structure:
-            lines.append("Preserve headings, lists, paragraph breaks and markdown structure.")
-        if context:
-            lines.append(f"Context from the previous passage (do not rewrite it): {context}")
+        prompt = humanize_user_prompt(
+            text, tone=options.tone, strength=options.strength,
+            readability=options.readability, context=context,
+        )
         flagged = [f.get("text", "") for f in (feedback or []) if f.get("text")]
         if flagged and round_index > 1:
-            lines.append(
-                "The discriminator flagged these passages as machine-like. Rewrite them more "
-                "thoroughly while keeping their claims intact:\n- " + "\n- ".join(flagged[:6])
+            prompt += (
+                "\n\nThe following passages need particular attention because their rhythm "
+                "or wording feels mechanical. Preserve their claims:\n- " + "\n- ".join(flagged[:6])
             )
-        lines.append("Return only the rewritten text.")
         return [
-            {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": "\n".join(lines) + "\n\nTEXT:\n" + text},
+            {"role": "system", "content": HUMANIZE_SYSTEM},
+            {"role": "user", "content": prompt},
         ]

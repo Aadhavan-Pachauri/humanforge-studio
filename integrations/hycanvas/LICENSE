@@ -1,0 +1,15 @@
+GNU AFFERO GENERAL PUBLIC LICENSE
+Version 3, 19 November 2007
+
+This integration is licensed under the GNU Affero General Public License,
+version 3 (AGPL-3.0-only), the same license as the pinned HyCanvas application.
+
+The full license text is available at:
+https://www.gnu.org/licenses/agpl-3.0.txt
+
+HyCanvas upstream license and notices:
+https://github.com/hyscaler/HyCanvas/blob/development/LICENSE
+https://github.com/hyscaler/HyCanvas/blob/development/NOTICE
+
+When distributing or hosting a modified version, provide the complete
+corresponding source under AGPL-3.0 and retain all upstream notices.

@@ -95,6 +95,8 @@ def test_writer_and_citation(client):
     )
     assert c.status_code == 200
     assert "Smith" in c.json()["citation"]
+    doi = client.post("/api/citation", json={"authors": ["Jane Smith"], "year": "2024", "title": "Deep Learning", "doi_or_url": "10.1/example", "style": "APA"})
+    assert "10.1/example" in doi.json()["citation"]
 
 
 def test_plagiarism_and_translate(client):
@@ -115,6 +117,18 @@ def test_models_and_history(client):
     h = client.get("/api/history?limit=5")
     assert h.status_code == 200
     assert "items" in h.json()
+
+
+def test_writer_rewrite_and_model_selection(client):
+    text = "Moreover, this robust paradigm leverages a rich tapestry of solutions."
+    rewrite = client.post("/api/writer/rewrite", json={"text": text})
+    assert rewrite.status_code == 200
+    assert rewrite.json()["output"]
+    selected = client.post("/api/humanize", json={"text": text, "model": "auto", "options": {"strength": 60}})
+    assert selected.status_code == 200
+    assert selected.json()["output"]
+    missing = client.post("/api/humanize", json={"text": text, "model": "configured", "options": {}})
+    assert missing.status_code == 503
 
 
 def test_spa_serves(client):

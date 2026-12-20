@@ -53,64 +53,74 @@ meaning:
   size_gb: 0.09
 
 # ---------------------------------------------------------------------------
-# Dedicated small models — one per tool, so grammar/summarizing/writing do not
-# have to borrow the 12B. All run locally; the demo engines remain fallbacks.
-# Override any id with HUMANFORGE_<KEY>_MODEL (e.g. HUMANFORGE_DANZAI_MODEL).
+# Dedicated per-tool intelligence: separate PrismML Bonsai checkpoints.
+# Ternary GGUF weights (~1.2 GB each) + Q4_0 KV cache in llama.cpp give a
+# 32k+ context on a single T4 with room to spare. Each tool has its own
+# registry entry and endpoint override; local engines verify/fallback.
+# Override a checkpoint with HUMANFORGE_<TOOL>_MODEL.
 # ---------------------------------------------------------------------------
 
 grammar:
-  id: google/flan-t5-small
+  id: prism-ml/Ternary-Bonsai-2-4B-gguf
+  file: Ternary-Bonsai-2-4B-Q2_0.gguf
   role: grammar-correction
-  backend: seq2seq
-  params_b: 0.08
-  size_gb: 0.3
-  download_gb: 0.3
+  backend: llama-cpp
+  params_b: 8.0
+  quantization: ternary-1bit-gguf
+  kv_cache: q4_0
+  size_gb: 1.2
+  download_gb: 1.2
   license: Apache-2.0
   notes: >
-    80M instruction-tuned seq2seq used prompt-style for grammar correction.
-    Runs on CPU comfortably; GPU offload optional.
+    Bonsai 4B (PrismML) via llama.cpp with Q4_0 KV cache. Returns structured
+    JSON: corrected text plus every issue with type and a plain-English
+    explanation of why it was wrong — verified against the local analyzer.
 
 summarizer:
-  id: facebook/bart-large-cnn
+  id: prism-ml/Bonsai-8B-gguf
+  file: Bonsai-8B.gguf
   role: summarization
-  backend: seq2seq
-  params_b: 0.4
-  size_gb: 1.6
-  download_gb: 1.6
+  backend: llama-cpp
+  params_b: 8.0
+  quantization: ternary-1bit-gguf
+  kv_cache: q4_0
+  size_gb: 1.2
+  download_gb: 1.2
   license: Apache-2.0
-  max_tokens: 1024
   notes: >
-    BART fine-tuned on CNN/DailyMail. Long documents are summarized
-    chunk-by-chunk at sentence boundaries, then combined.
+    Same Bonsai 8B, map-reduce prompting over sentence-aligned chunks for
+    book-length documents. (facebook/bart-large-cnn was retired: its "-cnn"
+    suffix is the news dataset it was fine-tuned on, and an LLM summarizer
+    fits the compute budget far better.)
 
 writer:
-  id: google/flan-t5-base
+  id: prism-ml/Ternary-Bonsai-8B-gguf
+  file: Ternary-Bonsai-8B-Q2_0.gguf
   role: writing
-  backend: seq2seq
-  params_b: 0.25
-  size_gb: 1.0
-  download_gb: 1.0
+  backend: llama-cpp
+  params_b: 8.0
+  quantization: ternary-1bit-gguf
+  kv_cache: q4_0
+  size_gb: 1.2
+  download_gb: 1.2
   license: Apache-2.0
   notes: >
-    Grammarly-style "make it better" rewriter plus structured drafting.
-    For book-length generation use the 12B humanizer instead.
+    Same Bonsai 8B: Grammarly-style "make it better" rewriting and structured
+    drafting (outline -> sections with running context). The 12B humanizer
+    remains the heavyweight for adversarial paraphrase/GAN rounds.
 
-danzai:
-  # DanZai by Prism LLM (4B/8B) is not publicly downloadable as of this
-  # release, so this slot is intentionally configurable: point
-  # HUMANFORGE_DANZAI_MODEL at your own checkpoint repo to activate it.
-  # Until then the 12B Mistral-Nemo above remains the generator.
-  id: prism/danzai-8b
+bonsai:
+  id: prism-ml/Bonsai-8B-gguf
+  file: Bonsai-8B.gguf
   role: generator
-  backend: causal-lm
+  backend: llama-cpp
   params_b: 8.0
-  quantization: nf4
-  size_gb: 5.2
-  download_gb: 16.0
-  optional: true
-  private: true
-  license: see checkpoint
+  quantization: ternary-1bit-gguf
+  kv_cache: q4_0
+  size_gb: 1.2
+  download_gb: 1.2
+  license: Apache-2.0
   notes: >
-    Optional Prism DanZai 8B generator slot. Private checkpoint: set
-    HUMANFORGE_DANZAI_MODEL to your repo id. Loaded with the same offloading
-    and VRAM budgeting as the 12B (device_map auto, NF4, fp16 compute).
+    Canonical Bonsai 8B slot (shared by grammar/summarizer/writer). Build the
+    Prism llama.cpp backend with scripts/build_prism_llama.sh, or set
+    HUMANFORGE_LLAMA_SERVER_URL to a running llama-server endpoint.

@@ -16,7 +16,7 @@
       <section class="card">
         <div class="card-head"><div><h2>Paraphraser</h2><p class="muted" style="margin:0">Paste or import text, pick a mode, set synonym strength. Output streams back chunk by chunk.</p></div><span class="pill pill-ok" id="paraEngine">local engine</span></div>
         <div class="mode-pills" role="tablist" aria-label="Paraphrase modes">
-          ${Object.entries(modes).map(([key, [label, desc]], i) => `<button type="button" class="mode-pill ${i === 0 ? "active" : ""}" data-mode="${key}" data-tip-title="${HF.esc(label)} mode" data-tip="${HF.esc(desc)}">${label}<small>${HF.esc(desc)}</small></button>`).join("")}
+          ${Object.entries(modes).map(([key, [label, desc]], i) => `<button type="button" role="tab" aria-selected="${i === 0 ? "true" : "false"}" class="mode-pill ${i === 0 ? "active" : ""}" data-mode="${key}" data-tip-title="${HF.esc(label)} mode" data-tip="${HF.esc(desc)}">${label}<small>${HF.esc(desc)}</small></button>`).join("")}
         </div>
         <div class="editor-shell">
           <div class="editor-pane">
@@ -33,7 +33,7 @@
           <div class="swap-col" aria-hidden="true">⇄</div>
           <div class="editor-pane">
             <div class="pane-head"><h3>Paraphrased</h3><div class="row"><span class="word-count" id="paraOutCount">—</span><span class="pill pill-blue" id="paraChanged" hidden>0% changed</span></div></div>
-            <div class="output-pane" id="paraOut" aria-live="polite"><span class="muted">Your paraphrase will appear here. Changed words are highlighted in blue.</span></div>
+            <div class="output-pane" id="paraOut" aria-live="polite"><span class="muted">Your paraphrase will appear here. Changed words are highlighted with the accent color.</span></div>
             <div class="row" style="margin-top:12px">
               <button class="btn btn-ghost btn-sm" id="paraCopy" type="button">Copy</button>
               <button class="btn btn-ghost btn-sm" id="paraDownload" type="button">Download .txt</button>
@@ -51,8 +51,9 @@
       ${examples.length ? `<section class="grid grid-3" style="margin-top:var(--gap)">${examples.map((ex) => `<button class="card tool-card" type="button" data-example="${ex.id}" style="text-align:left"><h3>${HF.esc(ex.title)}</h3><p>${HF.esc(ex.text.slice(0, 150))}…</p><span class="pill">Load sample</span></button>`).join("")}</section>` : ""}`;
     let mode = "standard";
     $$(".mode-pill", view).forEach((b) => b.addEventListener("click", () => {
-      $$(".mode-pill", view).forEach((x) => x.classList.remove("active"));
+      $$(".mode-pill", view).forEach((x) => { x.classList.remove("active"); x.setAttribute("aria-selected", "false"); });
       b.classList.add("active");
+      b.setAttribute("aria-selected", "true");
       mode = b.dataset.mode;
     }));
     const input = $("#paraIn", view);

@@ -383,7 +383,7 @@ def format_citation(data: dict) -> dict:
     year = str(data.get("year") or "n.d.").strip()
     title = str(data.get("title") or "Untitled").strip().rstrip(".")
     source = str(data.get("source") or "").strip()
-    doi = str(data.get("doi") or data.get("url") or "").strip()
+    doi = str(data.get("doi") or data.get("url") or data.get("doi_or_url") or "").strip()
     style = str(data.get("style") or "APA").upper()
     author_text = ", ".join(authors)
     if not authors:

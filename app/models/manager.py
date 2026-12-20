@@ -19,10 +19,10 @@ _DISPLAY = {
     "detector": "DeBERTa AI-text detector",
     "detector.llm_judge": "Mistral Nemo 12B judge",
     "meaning": "MiniLM meaning encoder",
-    "grammar": "Flan-T5 Small · grammar",
-    "summarizer": "BART-large · summarizer",
-    "writer": "Flan-T5 Base · writer",
-    "danzai": "DanZai 8B · Prism (configurable)",
+    "grammar": "Bonsai 4B · grammar",
+    "summarizer": "Bonsai 8B · summarizer",
+    "writer": "Bonsai 8B · writer",
+    "bonsai": "Bonsai 8B · PrismML (shared)",
 }
 
 
@@ -98,6 +98,9 @@ def is_downloaded(repo: str) -> bool:
     for snap in snapshots.iterdir():
         if (snap / "config.json").exists():
             return True
+        # GGUF-only repos (Bonsai) have no config.json; a .gguf file is enough.
+        if any(p.suffix == ".gguf" for p in snap.iterdir()):
+            return True
     return False
 
 
@@ -116,6 +119,7 @@ def model_status() -> list[dict]:
                 "download_gb": spec.download_gb,
                 "license": spec.spec.get("license"),
                 "downloaded": is_downloaded(spec.repo),
+                "file": spec.spec.get("file"),
                 "backend": spec.spec.get("backend"),
                 "notes": " ".join(str(spec.spec.get("notes", "")).split()),
             }
@@ -169,15 +173,24 @@ class DownloadJobs:
     def _run(self, job_id: str, specs: list[ModelSpec]) -> None:
         self._update(job_id, status="running", message="Downloading weights from Hugging Face")
         try:
-            from huggingface_hub import snapshot_download  # lazy: optional dependency
+            from huggingface_hub import hf_hub_download, snapshot_download  # lazy: optional
 
             for spec in specs:
-                snapshot_download(
-                    repo_id=spec.repo,
-                    cache_dir=str(hf_cache_dir()),
-                    token=os.environ.get("HF_TOKEN") or None,
-                    resume_download=True,
-                )
+                filename = spec.spec.get("file")
+                if filename:
+                    hf_hub_download(
+                        repo_id=spec.repo,
+                        filename=str(filename),
+                        cache_dir=str(hf_cache_dir()),
+                        token=os.environ.get("HF_TOKEN") or None,
+                    )
+                else:
+                    snapshot_download(
+                        repo_id=spec.repo,
+                        cache_dir=str(hf_cache_dir()),
+                        token=os.environ.get("HF_TOKEN") or None,
+                        resume_download=True,
+                    )
             self._update(job_id, status="completed", message="All requested models are ready")
         except Exception as exc:  # noqa: BLE001 -- surfaced to the UI
             self._update(job_id, status="failed", message="Download failed", error=str(exc))

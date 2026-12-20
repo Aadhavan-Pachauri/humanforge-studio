@@ -24,12 +24,13 @@
         @media(max-width:1100px){.studio-layout{grid-template-columns:1fr}}
       </style>
       <section class="card">
-        <div class="card-head"><div><h2>Document Studio</h2><p class="muted" style="margin:0">Upload a PDF. Every text box and its formatting is extracted and set aside. Humanize rewrites text only — formatting is restored on export.</p></div><span class="pill pill-warn">CANVA-STYLE CANVAS</span></div>
+        <div class="card-head"><div><h2>Document Studio</h2><p class="muted" style="margin:0">Review extracted PDF text, edit individual lines and export where the original layout can be preserved safely.</p><p class="muted small">Complex layouts, embedded fonts, rotated or mixed-style text, scanned pages and longer rewrites may require manual editing. Your original PDF is retained.</p></div><span class="pill pill-warn">PDF PREVIEW</span></div>
         <div class="row" style="gap:10px">
           <input id="stFile" type="file" accept=".pdf,.txt,.md" class="sr-only" aria-label="Upload PDF or text file">
           <button class="btn btn-primary" id="stUploadBtn" type="button">Upload PDF / document ⬆</button>
           <button class="btn btn-ghost" id="stDemo" type="button">Try demo document</button>
           <select id="stDocPicker" aria-label="Open existing document" style="min-width:220px"></select>
+          <select id="stModel" aria-label="Humanizer model" data-tip-title="Humanizer model" data-tip="Choose the 12B checkpoint, your configured endpoint, Bonsai, or automatic selection."><option value="auto">Auto model</option><option value="12b">12B Q4</option><option value="configured">My endpoint</option><option value="bonsai">Bonsai 8B</option></select>
           <span class="segmented" role="group" aria-label="Zoom">${[75, 100, 125].map((z) => `<button type="button" data-zoom="${z}" class="${z === 100 ? "active" : ""}">${z}%</button>`).join("")}</span>
         </div>
         <div class="progress" id="stProgress" hidden style="margin-top:14px"><div style="width:60%"></div></div>
@@ -189,7 +190,7 @@
       $("#inspHumanize", root)?.addEventListener("click", async (ev) => {
         HF.setLoading(ev.currentTarget, true, "Humanizing box…");
         try {
-          doc = await HF.api(`/api/document/${doc.id}/humanize`, { method: "POST", body: { box_ids: [box.id], options: { tone: vals["generation.tone"] || "natural", strength: Number(vals["generation.strength"] ?? 60), seed: Number(vals["generation.seed"] ?? 7) } } });
+          doc = await HF.api(`/api/document/${doc.id}/humanize`, { method: "POST", body: { box_ids: [box.id], model: $("#stModel", view).value, options: { tone: vals["generation.tone"] || "natural", strength: Number(vals["generation.strength"] ?? 60), seed: Number(vals["generation.seed"] ?? 7) } } });
           HF.state.studioDoc = doc;
           renderAll();
           HF.toast("Box humanized. Formatting restored around the new words.", "ok");
@@ -203,7 +204,7 @@
       if (!doc) { HF.toast("Upload a document first."); return; }
       HF.setLoading(ev.currentTarget, true, "Humanizing every box…");
       try {
-        doc = await HF.api(`/api/document/${doc.id}/humanize`, { method: "POST", body: { options: { tone: vals["generation.tone"] || "natural", strength: Number(vals["generation.strength"] ?? 60), seed: Number(vals["generation.seed"] ?? 7) } } });
+        doc = await HF.api(`/api/document/${doc.id}/humanize`, { method: "POST", body: { model: $("#stModel", view).value, options: { tone: vals["generation.tone"] || "natural", strength: Number(vals["generation.strength"] ?? 60), seed: Number(vals["generation.seed"] ?? 7) } } });
         HF.state.studioDoc = doc;
         renderAll();
         HF.toast(`${doc.last_humanized_boxes || 0} box(es) humanized. Locked styles untouched.`, "ok");
@@ -220,10 +221,10 @@
     async function exportAs(format) {
       if (!doc) { HF.toast("Upload a document first."); return; }
       const res = await fetch(`/api/document/${doc.id}/export`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ format }) });
-      if (!res.ok) { HF.toast("Export failed."); return; }
+      if (!res.ok) { const problem = await res.json().catch(() => ({})); HF.toast(problem.detail || "Export failed.", "error"); return; }
       const blob = await res.blob();
       HF.download(`${doc.title}.${format === "txt" ? "txt" : "pdf"}`, blob);
-      HF.toast(`Exported ${format.toUpperCase()} with formatting restored.`, "ok");
+      HF.toast(`Exported ${format.toUpperCase()}. Review the result before sharing.`, "ok");
     }
     $("#stExportPdf", view)?.addEventListener("click", () => exportAs("pdf"));
     $("#stExportTxt", view)?.addEventListener("click", () => exportAs("txt"));

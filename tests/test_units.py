@@ -100,3 +100,32 @@ def test_pdf_studio_roundtrip():
     reopened = fitz.open(str(exported))
     text = "".join(p.get_text() for p in reopened)
     assert text.strip()
+
+
+def test_pdf_original_assets_are_preserved():
+    import fitz
+
+    from app.core import pdf_studio
+
+    source = fitz.open()
+    page = source.new_page(width=300, height=300)
+    page.draw_rect(fitz.Rect(20, 20, 100, 100), color=(1, 0, 0), fill=(1, 0, 0))
+    page.insert_text((20, 150), "Original text", fontsize=12, fontname="helv")
+    doc = pdf_studio.extract_pdf(source.tobytes(), "asset.pdf")
+    exported = pdf_studio.export_pdf(doc)
+    assert exported.read_bytes() == pdf_studio._original_pdf_path(doc["id"]).read_bytes()  # noqa: SLF001
+    doc["pages"][0]["boxes"][0]["text"] = "Short edit"
+    edited = pdf_studio.export_pdf(doc)
+    result = fitz.open(str(edited))
+    assert result[0].get_drawings()  # original vector artwork remains
+    assert "Short edit" in result[0].get_text()
+
+
+def test_web_similarity_phrase_selection_and_overlap():
+    from app.core.web_similarity import _overlap, search_phrases
+
+    text = "This is a sufficiently long sentence with several unusual words for testing purposes. " * 8
+    phrases = search_phrases(text, 3)
+    assert 1 <= len(phrases) <= 3
+    score, matches = _overlap(text, text)
+    assert score == 100.0 and matches

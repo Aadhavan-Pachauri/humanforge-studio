@@ -57,6 +57,7 @@ class DetectRequest(BaseModel):
 class HumanizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     options: HumanizeOptions = Field(default_factory=HumanizeOptions)
+    model: Literal["auto", "12b", "configured", "bonsai"] = "auto"
     save: bool = True
 
 

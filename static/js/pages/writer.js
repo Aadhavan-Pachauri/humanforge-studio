@@ -17,8 +17,25 @@
         </div>
         <div class="chip-row" style="margin-bottom:12px">${["electric vehicles", "homework for young children", "ocean plastic", "learning a second language", "space exploration budgets"].map((t) => `<button class="chip" type="button" data-topic="${HF.esc(t)}">${HF.esc(t)}</button>`).join("")}</div>
         <div id="wrOut">${HF.emptyState("No draft yet", "Pick a topic above (or tap a chip) and generate your first structured draft.")}</div>
+      </section>
+      <section class="card" style="margin-top:var(--gap)">
+        <div class="card-head"><div><h2>Improve existing text</h2><p class="muted" style="margin:0">A Grammarly-style clarity pass that keeps your facts and voice. Uses the configured writer model when available.</p></div></div>
+        <div class="field"><label for="wrRewriteIn">Text to improve</label><textarea id="wrRewriteIn" rows="6" placeholder="Paste a paragraph that needs a clarity pass…"></textarea></div>
+        <div class="row" style="justify-content:flex-end"><button class="btn btn-primary" id="wrRewriteRun" type="button">Improve writing</button></div>
+        <div id="wrRewriteOut" style="margin-top:14px" aria-live="polite"></div>
       </section>`;
     $$("[data-topic]", view).forEach((b) => b.addEventListener("click", () => { $("#wrTopic", view).value = b.dataset.topic; }));
+    $("#wrRewriteRun", view)?.addEventListener("click", async (ev) => {
+      const text = $("#wrRewriteIn", view).value.trim();
+      if (!text) { HF.toast("Paste text to improve first.", "error"); return; }
+      HF.setLoading(ev.currentTarget, true, "Improving…");
+      try {
+        const res = await HF.api("/api/writer/rewrite", { method: "POST", body: { text, tone: $("#wrTone", view).value } });
+        $("#wrRewriteOut", view).innerHTML = `<div class="output-pane" style="min-height:120px">${HF.esc(res.output)}</div><div class="row" style="margin-top:8px"><span class="pill">${HF.esc(res.engine)}</span><button class="btn btn-sm" id="wrRewriteCopy" type="button">Copy</button></div>`;
+        $("#wrRewriteCopy", view)?.addEventListener("click", () => HF.copy(res.output));
+      } catch (e) { HF.toast(e.message, "error"); }
+      finally { HF.setLoading(ev.currentTarget, false); }
+    });
     $("#wrRun", view)?.addEventListener("click", async (ev) => {
       const topic = $("#wrTopic", view).value.trim();
       if (topic.length < 3) { HF.toast("Give the writer a topic first."); return; }

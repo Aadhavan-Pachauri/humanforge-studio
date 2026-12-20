@@ -15,7 +15,7 @@ Alex Doe</textarea></div>
             <div class="field" style="grid-column:span 2"><label for="ctTitle">Title</label><input id="ctTitle" type="text" value="Attention Is All You Need"></div>
           </div>
           <div class="field"><label for="ctSource">Journal / publisher / site</label><input id="ctSource" type="text" value="Advances in Neural Information Processing Systems"></div>
-          <div class="field"><label for="ctDoi" data-tip-title="DOI or URL" data-tip="A bare DOI is expanded to a https://doi.org/ link in APA/IEEE. Paste a full URL for websites and preprints.">DOI or URL</label><input id="ctDoi" type="text" placeholder="10.48550/arXiv.1706.03762"></div>
+          <div class="field"><label for="ctDoi" data-tip-title="DOI or URL" data-tip="A bare DOI is expanded to a https://doi.org/ link in APA/IEEE. Paste a full URL for websites and preprints.">DOI or URL</label><div class="row"><input id="ctDoi" type="text" placeholder="10.48550/arXiv.1706.03762" style="flex:1"><button class="btn btn-sm" id="ctLookup" type="button">Fetch metadata</button></div></div>
         </div>
         <div class="row" style="justify-content:space-between;margin-top:6px">
           <span class="muted small">Tip: every field also accepts “n.d.” for no date.</span>
@@ -40,6 +40,22 @@ Alex Doe</textarea></div>
       HF.state.lastCitation = res.citation;
       return res;
     }
+    $("#ctLookup", view)?.addEventListener("click", async (ev) => {
+      const doi = $("#ctDoi", view).value.trim();
+      if (!doi) { HF.toast("Enter a DOI first.", "error"); return; }
+      HF.setLoading(ev.currentTarget, true, "Fetching…");
+      try {
+        const res = await HF.api(`/api/citation/lookup?doi=${encodeURIComponent(doi)}`);
+        $("#ctAuthors", view).value = (res.authors || []).join("\n");
+        $("#ctYear", view).value = res.year || "n.d.";
+        $("#ctTitle", view).value = res.title || "";
+        $("#ctSource", view).value = res.source || "";
+        $("#ctDoi", view).value = res.doi_or_url || doi;
+        await format();
+        HF.toast("Metadata filled from OpenAlex.", "ok");
+      } catch (e) { HF.toast(e.message, "error"); }
+      finally { HF.setLoading(ev.currentTarget, false); }
+    });
     $("#ctRun", view)?.addEventListener("click", async (ev) => { HF.setLoading(ev.currentTarget, true, "Formatting…"); try { await format(); } catch (e) { HF.toast(e.message, "error"); } finally { HF.setLoading(ev.currentTarget, false); } });
     $("#ctAdd", view)?.addEventListener("click", async () => {
       try {

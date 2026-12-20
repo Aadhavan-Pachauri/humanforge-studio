@@ -243,15 +243,15 @@ def memory_plan() -> dict:
             ]
             if mode == "split"
             else [
-                {"gpu": 0, "model": "humanizer or DanZai 8B (Q4)", "budget_gib": 14, "role": "generator"},
-                {"gpu": 1, "model": "detector / LLM judge + small seq2seq models", "budget_gib": 9, "role": "discriminator + tools"},
+                {"gpu": 0, "model": "humanizer 12B (Q4) or Bonsai 8B (ternary GGUF)", "budget_gib": 14, "role": "generator"},
+                {"gpu": 1, "model": "detector / LLM judge + Bonsai 8B service", "budget_gib": 14, "role": "discriminator + tools"},
             ]
         ),
         "cpu_ram_cap_gib": 24,
         "notes": [
-            "Weights load in NF4 with fp16 compute (T4 has no bf16).",
-            "Excess layers offload to the data/offload folder on NVMe, never swap.",
-            "Small seq2seq tool models (<=0.4B) fit on GPU 1 alongside the detector, or on CPU.",
+            "12B loads in NF4 with fp16 compute (T4 has no bf16); excess layers offload to data/offload on NVMe.",
+            "Bonsai 8B ternary weights are ~1.2 GB; llama.cpp runs it with Q4_0 KV cache (cache-type-k/v q4_0), so a 32k-128k context fits alongside the detector.",
+            "Grammar, Summarizer and Writer use separate Bonsai checkpoints; each can be pinned to its own llama-server endpoint and KV cache budget.",
         ],
     }
 

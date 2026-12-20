@@ -7,6 +7,8 @@
       <section class="card" style="border-color:rgba(217,164,65,.45)">
         <div class="card-head"><div><h2>Humanizer Lab — adversarial GAN loop</h2><p class="muted" style="margin:0">Generator (12B Q4) rewrites → discriminator scores &amp; underlines → meaning judge accepts or rejects. Every round is inspectable below.</p></div><span class="pill pill-blue">2× T4 READY</span></div>
         <div class="grid grid-3">
+          <div class="field"><label for="hzModel" data-tip-title="Humanizer model" data-tip="Auto uses the configured 12B when available, otherwise the local fallback. 12B requires the downloaded neural checkpoint. Configured uses HUMANFORGE_HUMANIZER_URL. Bonsai uses the shared PrismML runtime.">Humanizer model</label>
+            <select id="hzModel"><option value="auto">Auto (12B when ready)</option><option value="12b">12B Q4 humanizer</option><option value="configured">My configured endpoint</option><option value="bonsai">Bonsai 8B</option></select></div>
           <div class="field"><label for="hzTone" data-tip-title="Voice" data-tip="Overall voice for the rewrite. Natural preserves your register; Academic/Formal steer vocabulary and rhythm.">Voice</label>
             <select id="hzTone">${["natural", "casual", "professional", "academic", "storytelling", "journalistic"].map((t) => `<option value="${t}" ${t === tone ? "selected" : ""}>${t[0].toUpperCase() + t.slice(1)}</option>`).join("")}</select></div>
           <div class="field"><label for="hzStrength" data-tip-title="Rewrite strength" data-tip="How aggressively sentences are restructured. The meaning floor still protects facts, names and numbers.">Rewrite strength <span class="range-val" id="hzStrengthVal">${vals["generation.strength"] ?? 60}%</span></label>
@@ -57,7 +59,7 @@
     let examples = [];
     try { examples = (await HF.api("/api/examples")).documents || []; } catch {}
     const sys = HF.system || {};
-    $("#hzEnginePill", view).textContent = `mode: ${sys.engine_mode || "auto"} · humanizer: ${sys.readiness?.humanizer_downloaded ? "12B Q4" : "local demo"} · detector: ${sys.readiness?.detector_downloaded ? "classifier" : "local heuristics"}`;
+    $("#hzEnginePill", view).textContent = `mode: ${sys.engine_mode || "auto"} · humanizer: ${sys.readiness?.custom_humanizer ? "custom endpoint" : sys.readiness?.humanizer_downloaded ? "12B Q4" : "local demo"} · detector: ${sys.readiness?.detector_downloaded ? "classifier" : "local heuristics"}`;
     $("#hzSample", view)?.addEventListener("click", () => { input.value = examples[0]?.text || examples[1]?.text || ""; input.dispatchEvent(new Event("input")); });
     $("#hzClear", view)?.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input")); });
     window.addEventListener("hf:import", (e) => { if (document.getElementById("hzIn")) { input.value = e.detail.text; input.dispatchEvent(new Event("input")); } });
@@ -102,6 +104,7 @@
       log.hidden = false; log.textContent = "";
       const payload = {
         text,
+        model: $("#hzModel", view).value,
         options: {
           tone: $("#hzTone", view).value,
           strength: Number($("#hzStrength", view).value),
@@ -122,7 +125,7 @@
       const single = $("#hzSingle", view).checked;
       try {
         if (single) {
-          const res = await HF.api("/api/humanize", { method: "POST", body: { text, options: payload.options } });
+          const res = await HF.api("/api/humanize", { method: "POST", body: { text, model: payload.model, options: payload.options } });
           renderResult(res);
           HF.toast("Single pass complete.", "ok");
         } else {

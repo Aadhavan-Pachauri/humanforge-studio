@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Kaggle-only deployment: build HyCanvas + HumanForge, then expose one
+# password-protected Cloudflare quick tunnel. Nothing is installed on the
+# viewer's device. Run from the repository root on a Linux Kaggle notebook.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "Kaggle deployment requires Linux. Use ./run.sh for local development." >&2
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+mkdir -p data logs third_party
+if [[ -f "$ROOT/.env.kaggle" ]]; then
+  set -a; . "$ROOT/.env.kaggle"; set +a
+fi
+DB_PASSWORD="${HYCANVAS_DB_PASSWORD:-$(python3 -c 'import secrets; print(secrets.token_hex(16))')}"
+PYBIN="$ROOT/.venv/bin/python"
+[[ -x "$PYBIN" ]] || { echo "Run ./run.sh --kaggle so the Python environment is created first." >&2; exit 1; }
+
+# Kaggle images vary. Install only missing system prerequisites, and never
+# assume Docker is available (it usually is not inside a notebook).
+if ! command -v psql >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  if [[ "$(id -u)" == "0" ]] && command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq
+    apt-get install -y -qq postgresql postgresql-contrib curl ca-certificates tar xz-utils >/dev/null
+  else
+    echo "PostgreSQL and curl are required. Install them in the Kaggle image or use a managed DATABASE_URL." >&2
+    exit 1
+  fi
+fi
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64) GOARCH=amd64; NODEARCH=x64 ;;
+  aarch64|arm64) GOARCH=arm64; NODEARCH=arm64 ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+# HyCanvas is pinned so the humanizer patch cannot silently apply to a
+# different upstream layout. Go's toolchain directive handles the compiler
+# version when a recent Go is available; otherwise fetch the pinned toolchain.
+HYC_DIR="$ROOT/third_party/HyCanvas"
+HYC_PIN="1d253dc6f6e6e8baff49d5dbff44f11058e4e50d"
+if [[ ! -d "$HYC_DIR/.git" ]]; then
+  git clone --filter=blob:none https://github.com/hyscaler/HyCanvas.git "$HYC_DIR"
+fi
+cd "$HYC_DIR"
+git fetch --depth 1 origin "$HYC_PIN"
+CURRENT="$(git rev-parse HEAD)"
+if [[ "$CURRENT" != "$HYC_PIN" ]]; then
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "HyCanvas checkout has local changes; refusing to replace them." >&2
+    exit 1
+  fi
+  git checkout --detach "$HYC_PIN"
+fi
+if [[ ! -f frontend/src/components/editor/HumanizerPanel.tsx ]]; then
+  "$PYBIN" "$ROOT/integrations/hycanvas/apply.py" "$HYC_DIR"
+fi
+
+# Use a local Node 24 when the image has an older release. This stays inside
+# the repository and does not modify the viewer's computer.
+NODE_BIN="$(command -v node || true)"
+if [[ -z "$NODE_BIN" ]] || [[ "$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)" -lt 24 ]]; then
+  NODE_VERSION="${HUMANFORGE_NODE_VERSION:-v24.11.1}"
+  NODE_HOME="$ROOT/third_party/node-$NODE_VERSION"
+  if [[ ! -x "$NODE_HOME/bin/node" ]]; then
+    mkdir -p "$NODE_HOME"
+    curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-$NODEARCH.tar.xz" -o /tmp/humanforge-node.tar.xz
+    tar -xJf /tmp/humanforge-node.tar.xz -C "$NODE_HOME" --strip-components=1
+  fi
+  export PATH="$NODE_HOME/bin:$PATH"
+fi
+
+# Go 1.26 is required by the pinned HyCanvas go.mod. A recent system Go can
+# download that toolchain itself; otherwise install a repo-local toolchain.
+if ! command -v go >/dev/null 2>&1; then
+  GO_VERSION="${HUMANFORGE_GO_VERSION:-go1.26.12}"
+  GO_HOME="$ROOT/third_party/$GO_VERSION"
+  if [[ ! -x "$GO_HOME/bin/go" ]]; then
+    mkdir -p "$GO_HOME"
+    curl -fsSL "https://go.dev/dl/$GO_VERSION.linux-$GOARCH.tar.gz" -o /tmp/humanforge-go.tar.gz
+    tar -xzf /tmp/humanforge-go.tar.gz -C "$GO_HOME" --strip-components=1
+  fi
+  export PATH="$GO_HOME/bin:$PATH"
+fi
+
+if [[ ! -x dist/hycanvas ]] || [[ ! -f .humanforge-build ]] || [[ "${HUMANFORGE_REBUILD_HYCANVAS:-0}" == "1" ]]; then
+  echo "==> Installing HyCanvas dependencies"
+  npm ci --no-audit --no-fund
+  echo "==> Building HyCanvas packages, frontend and production binary"
+  npm run build:dist
+  date -u +%Y-%m-%dT%H:%M:%SZ > .humanforge-build
+fi
+
+# Start PostgreSQL. A managed DATABASE_URL can be supplied instead.
+if [[ -z "${DATABASE_URL:-}" ]]; then
+  if command -v pg_isready >/dev/null 2>&1 && ! pg_isready -q; then
+    if [[ "$(id -u)" == "0" ]] && command -v service >/dev/null 2>&1; then
+      service postgresql start >/dev/null || true
+    fi
+  fi
+  if ! pg_isready -q; then
+    echo "PostgreSQL is not accepting connections. Set DATABASE_URL to a managed instance." >&2
+    exit 1
+  fi
+  if [[ "$(id -u)" == "0" ]]; then
+    runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
+      runuser -u postgres -- psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
+    runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || \
+      runuser -u postgres -- createdb -O hycanvas hycanvas
+  else
+    psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
+      psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
+    psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || createdb -O hycanvas hycanvas
+  fi
+  export DATABASE_URL="postgresql://hycanvas:${DB_PASSWORD}@127.0.0.1:5432/hycanvas?schema=public"
+fi
+
+# Generate gateway credentials once. Hex-only values are safe to source.
+if [[ ! -f "$ROOT/.env.kaggle" ]]; then
+  umask 077
+  {
+    echo "HUMANFORGE_GATEWAY_USER=studio"
+    echo "HUMANFORGE_GATEWAY_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+    echo "JWT_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    echo "HYCANVAS_DB_PASSWORD=$DB_PASSWORD"
+  } > "$ROOT/.env.kaggle"
+fi
+if ! grep -q '^HYCANVAS_DB_PASSWORD=' "$ROOT/.env.kaggle"; then
+  echo "HYCANVAS_DB_PASSWORD=$DB_PASSWORD" >> "$ROOT/.env.kaggle"
+fi
+set -a; . "$ROOT/.env.kaggle"; set +a
+export HUMANFORGE_GATEWAY_USER HUMANFORGE_GATEWAY_PASSWORD JWT_SECRET
+export HUMANFORGE_WRITER_ORIGIN="http://127.0.0.1:8787"
+export HUMANFORGE_DESIGN_ORIGIN="http://127.0.0.1:8005"
+export HUMANFORGE_GATEWAY_PORT=8790
+
+PIDS=()
+cleanup() {
+  trap - EXIT INT TERM
+  for pid in "${PIDS[@]:-}"; do kill "$pid" 2>/dev/null || true; done
+}
+trap cleanup EXIT INT TERM
+
+# The writing API and gateway bind to loopback only. The tunnel is the only
+# public path, and every gateway route requires Basic Auth.
+HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 \
+  "$PYBIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8787 \
+  > "$ROOT/logs/writer.log" 2>&1 & PIDS+=("$!")
+"$PYBIN" -m app.gateway > "$ROOT/logs/gateway.log" 2>&1 & PIDS+=("$!")
+
+for _ in {1..60}; do
+  curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -fsS http://127.0.0.1:8787/api/health >/dev/null
+
+if ! command -v cloudflared >/dev/null 2>&1; then
+  CLOUDFLARED="$ROOT/third_party/cloudflared"
+  if [[ ! -x "$CLOUDFLARED" ]]; then
+    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$GOARCH" -o "$CLOUDFLARED"
+    chmod +x "$CLOUDFLARED"
+  fi
+else
+  CLOUDFLARED="$(command -v cloudflared)"
+fi
+"$CLOUDFLARED" tunnel --url http://127.0.0.1:8790 --no-autoupdate \
+  > "$ROOT/logs/cloudflared.log" 2>&1 & PIDS+=("$!")
+
+PUBLIC_URL=""
+for _ in {1..90}; do
+  PUBLIC_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' "$ROOT/logs/cloudflared.log" | head -1 || true)"
+  [[ -n "$PUBLIC_URL" ]] && break
+  sleep 1
+done
+if [[ -z "$PUBLIC_URL" ]]; then
+  echo "Cloudflare did not provide a tunnel URL. See logs/cloudflared.log" >&2
+  exit 1
+fi
+
+# HyCanvas gets the public URL only after the authenticated gateway exists.
+cat > "$HYC_DIR/.env" <<EOF
+NODE_ENV=production
+DATABASE_URL=$DATABASE_URL
+JWT_SECRET=$JWT_SECRET
+APP_URL=$PUBLIC_URL
+BIND_HOST=127.0.0.1
+PORT=8005
+COOKIE_SECURE=true
+LOCAL_STORAGE_PATH=$ROOT/data/hycanvas-storage
+DB_AUTO_MIGRATE=true
+EOF
+mkdir -p "$ROOT/data/hycanvas-storage"
+(
+  cd "$HYC_DIR"
+  exec ./dist/hycanvas > "$ROOT/logs/hycanvas.log" 2>&1
+) & PIDS+=("$!")
+
+for _ in {1..90}; do
+  curl -fsS http://127.0.0.1:8005/healthz >/dev/null 2>&1 && break
+  sleep 1
+done
+if ! curl -fsS http://127.0.0.1:8005/healthz >/dev/null 2>&1; then
+  echo "HyCanvas did not become healthy. See logs/hycanvas.log" >&2
+  exit 1
+fi
+
+cat <<EOF
+
+HumanForge Kaggle workspace is ready.
+
+Public URL:   $PUBLIC_URL
+Writing app:  $PUBLIC_URL/writing
+Design app:   $PUBLIC_URL/
+Username:     $HUMANFORGE_GATEWAY_USER
+Password:     $HUMANFORGE_GATEWAY_PASSWORD
+
+Create the first HyCanvas account when prompted. Keep this terminal open.
+Logs are in $ROOT/logs. Stop with Ctrl+C; the tunnel and services stop together.
+EOF
+
+# Keep the supervisor alive and fail loudly if any service exits.
+while true; do
+  for pid in "${PIDS[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "A service stopped unexpectedly. Inspect logs/ before restarting." >&2
+      exit 1
+    fi
+  done
+  sleep 5
+done

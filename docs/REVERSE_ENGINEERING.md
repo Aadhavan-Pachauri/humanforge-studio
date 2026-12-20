@@ -1,65 +1,65 @@
 # Reverse-engineering notes (REA method)
 
-Method: [REA — Reverse Engineer Anything](https://github.com/morluto/rea) (cloned
-locally to `third_party/rea`, MIT). REA's workflow is behavior-first:
-**observe what a feature does → gather evidence → rebuild a version for your
-own project.** Its one-off CLI (`npx rea-agents inspect-artifact …`) inspects
-artifacts without MCP registration or an agent restart; full MCP setup
-(`npx rea-agents setup`) reconfigures agents and requires a restart, so it was
-deliberately not run against this session. The mapping below uses REA's
-evidence-first approach on public behavior/docs only — no proprietary code,
-assets, or branding were copied.
+Method: [REA — Reverse Engineer Anything](https://github.com/morluto/rea),
+cloned to `third_party/rea` during research (MIT). REA's workflow is
+behavior-first: observe a feature, gather evidence, then build a version for
+your project. Its one-off CLI can inspect artifacts without MCP registration;
+full MCP setup was not run because it changes agent configuration and needs a
+restart.
 
-## HyCanvas (the "HYCanva" project) — feature evidence
+## HyCanvas: actual upstream integration
 
-Source: `hyscaler/HyCanvas` README (AGPL-3.0). Evidence → our clean-room status:
+The requested “HYCanva” project is `hyscaler/HyCanvas`, an AGPL-3.0 design
+platform. Rather than imitate its editor with a limited PDF preview, the
+Kaggle deployment builds the real upstream application at pinned commit
+`1d253dc6f6e6e8baff49d5dbff44f11058e4e50d` and adds a Humanizer rail.
 
-| HyCanvas feature (observed) | HumanForge Document Studio |
-|---|---|
-| Left tool rail, selection-following properties panel, floating toolbar | Left formatting-vault/box panel + right inspector; selection drives both |
-| Text editing with font/size/color/bold/italic/effects | Per-box inspector: words, size, color, bold, italic, detected font |
-| Templates gallery (140) | Not shipped (document-first product); demo document included |
-| Shapes/frames/tables/charts/QR/icons | Not shipped — scope is documents/PDF text boxes |
-| Image filters, crop/masks, **background removal** | Background-removal endpoint (`POST /api/document/background-remove`, optional `rembg`) |
-| Presentations, slides, PPTX in/out | Not shipped |
-| Video timeline/keyframes/captions | Not shipped |
-| Docs block editor with DOCX/PDF export | PDF/TXT import + PDF/TXT export with formatting restored |
-| Whiteboards, sticky notes, dot voting | Not shipped |
-| Realtime co-editing, comments, version history | Local history (SQLite) instead; no realtime (single-user local app) |
-| Brand kits + brand lock | **Formatting vault**: style groups set aside + lockable (same concept, document-shaped) |
-| AI with your own key (13 presets) | Local models only (12B + small seq2seq); no external keys |
-| Export PNG/JPG/PDF/SVG/PPTX/GIF/MP4, no watermark | PDF/TXT export from the formatting vault |
+Evidence gathered from the upstream source:
 
-**License boundary:** HyCanvas is AGPL-3.0. Merging its code into this
-MIT-licensed repo would force AGPL terms on the whole project, so — per REA's
-"build a version for your project" approach — the Studio is an independent
-implementation of the observed feature surface. If you later choose AGPL for
-HumanForge, HyCanvas components could be integrated directly.
+- `ToolRail.tsx` owns the editor's tool tabs and slide-out panels.
+- `store/editor.ts:setText` performs an undoable text replacement and refits
+  text height while preserving run styles.
+- `PropertiesPanel.tsx` and `lib/imageFilters.ts` already implement background
+  removal with `@imgly/background-removal`.
+- The production build embeds the frontend and Go backend in one binary and
+  serves REST plus realtime WebSockets on one port.
 
-The other popular "Canva clone" (`Davronov-Alimardon/canva-clone`, Apache-2.0,
-Next.js/Fabric.js/Stripe) is a SaaS starter with payments/accounts — wrong
-shape for a local single-user writing tool; Fabric.js canvas concepts informed
-the Studio layout only.
+The integration adds `HumanizerPanel.tsx` and four small ToolRail changes. It
+previews a rewrite, checks that selection/content have not changed, then uses
+`setText`. The frontend and production binary were built successfully with the
+panel. The modified application remains AGPL-3.0; source is included under
+`integrations/hycanvas/` and the upstream checkout is retained by the launcher.
+
+HyCanvas supplies templates, shapes, presentations, video, whiteboards,
+collaboration, brand kits, background removal and its export formats. Those are
+not falsely reimplemented in the writing suite.
 
 ## QuillBot-class behavior mapping
 
-| Observed behavior | Our implementation |
+| Behavior | Implementation |
 |---|---|
-| Paraphrase modes (Standard/Fluency/Formal/Simple/Creative/Expand/Shorten) | `suite.MODES` + sentence-level engine; neural 12B when downloaded |
-| Synonym-strength slider | Strength control mapped to engine aggressiveness |
-| Grammar score + categorized fixes | Local rules (spelling/agreement/articles/punctuation) + Flan-T5 small when downloaded |
-| AI detector % + highlighted sentences | Demo detector / DeBERTa classifier / LLM judge, spans underlined |
-| Summarizer lengths | Extractive local + BART-large-cnn when downloaded |
-| "Make it better" rewrite (Grammarly-style) | Writer tool + Flan-T5 rewrite/member (`NeuralRewriter`) |
-| Plagiarism % | 5-gram overlap vs sources + local corpus |
-| Citations APA/MLA/Chicago/IEEE/Vancouver | Structured formatter + bibliography builder |
+| Paraphrase modes and strength | `suite.MODES`, sentence-aware local engine, 12B/Bonsai/custom neural runtimes |
+| Grammar score, categorized issues and reasons | Local analyzer plus structured Bonsai grammar diagnosis; configured grammar endpoint supported |
+| AI detector percentage and highlighted spans | Demo detector, DeBERTa classifier, or LLM judge |
+| Summaries at different lengths | Extractive fallback plus Bonsai map-reduce; configured summarizer endpoint supported |
+| “Make it better” rewrite | `/api/writer/rewrite` using the configured writer/Bonsai runtime |
+| Drafting | Section-by-section Bonsai drafting with continuity context |
+| Similarity checking | Local five-gram comparison plus explicit OpenAlex title/abstract searches |
+| Citations | APA/MLA/Chicago/IEEE/Vancouver formatting, bibliography, OpenAlex DOI lookup |
+| Translation | Dictionary fallback plus configured neural translation |
 
-## DanZai / Prism LLM — evidence check
+## Bonsai / PrismML — verified checkpoints
 
-No public repository or model card for "DanZai by Prism LLM" (4B/8B) was found
-via GitHub search at time of writing, and no "Prism backend" repo either.
-Rather than fabricate a checkpoint, HumanForge ships a configurable slot:
-set `HUMANFORGE_DANZAI_MODEL=<your-repo>` and the registry loader picks it up
-with the same offloading/memory budget as the default 12B generator
-(`device_map`, NF4, fp16 compute, NVMe offload folder, 14 GiB/GPU caps).
-See `config/models.yaml` → `danzai` and `app/engines/neural_common.py:memory_plan`.
+The intended model is **Bonsai by PrismML**, not DanZai. Verified public
+repositories include:
+
+- `prism-ml/Bonsai-8B-gguf` — text-generation GGUF, approximately 1.16 GB,
+  Apache-2.0.
+- `prism-ml/Ternary-Bonsai-2-4B-gguf` and other ternary variants.
+
+The registry uses separate checkpoints: `Ternary-Bonsai-2-4B-Q2_0.gguf` for
+grammar, `Bonsai-8B.gguf` for summarization, and `Ternary-Bonsai-8B-Q2_0.gguf`
+for writing. The runtime requests Q4_0 KV cache (`cache_type_k/v="q4_0"` in
+llama.cpp, or the corresponding llama-server flags). The 12B Mistral-Nemo
+checkpoint remains the default heavyweight humanizer; Bonsai and custom
+OpenAI-compatible endpoints are selectable alternatives.

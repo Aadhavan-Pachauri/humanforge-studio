@@ -36,6 +36,11 @@ def _doc_path(doc_id: str) -> Path:
     return _docs_dir() / f"{safe}.json"
 
 
+def _original_pdf_path(doc_id: str) -> Path:
+    safe = "".join(c for c in doc_id if c.isalnum() or c in "-_")
+    return _docs_dir() / f"{safe}.original.pdf"
+
+
 def save_document(doc: dict) -> None:
     with _LOCK:
         _doc_path(doc["id"]).write_text(json.dumps(doc, indent=1), encoding="utf-8")
@@ -120,6 +125,11 @@ def extract_pdf(data: bytes, filename: str) -> dict:
                         "id": f"b{pno}_{len(boxes)}",
                         "page": pno,
                         "text": text,
+                        "original_text": text,
+                        "original_style_key": key,
+                        "span_count": len(spans),
+                        "direction": list(line.get("dir", (1, 0))),
+                        "origin": list(dom.get("origin", (x0, y1))),
                         "x": round(float(x0), 2),
                         "y": round(float(y0), 2),
                         "w": round(float(x1 - x0), 2),
@@ -149,10 +159,13 @@ def extract_pdf(data: bytes, filename: str) -> dict:
         "id": doc_id,
         "title": filename.rsplit(".", 1)[0] if "." in filename else filename,
         "source_filename": filename,
+        "has_original_pdf": True,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "pages": pages,
         "styles": styles,
     }
+    _original_pdf_path(doc_id).write_bytes(data)
+    doc.close()
     save_document(result)
     return result
 
@@ -284,13 +297,63 @@ def _font_name(box: dict) -> str:
     font = (box.get("font") or "").lower()
     bold, italic = bool(box.get("bold")), bool(box.get("italic"))
     if any(k in font for k in ("times", "serif", "roman", "georgia", "garamond")):
-        return "tibo" if bold and italic else "hebo" if bold else "tiit" if italic else "tiro"
-    return "hebo" if bold and italic else "hebo" if bold else "heit" if italic else "helv"
+        return "tibi" if bold and italic else "tibo" if bold else "tiit" if italic else "tiro"
+    return "hebi" if bold and italic else "hebo" if bold else "heit" if italic else "helv"
 
 
 def export_pdf(doc: dict) -> Path:
     import fitz
 
+    path = _docs_dir() / f"{doc['id']}-export.pdf"
+    original = _original_pdf_path(doc["id"])
+    if doc.get("has_original_pdf"):
+        if not original.exists():
+            raise ValueError("The original PDF is missing. Re-upload it before exporting.")
+        edits = [box for page in doc["pages"] for box in page["boxes"]
+                 if box.get("text") != box.get("original_text") or box.get("style_key") != box.get("original_style_key")]
+        if not edits:
+            path.write_bytes(original.read_bytes())
+            return path
+        out_doc = fitz.open(str(original))
+        try:
+            # Refuse edits we cannot faithfully place instead of dropping content.
+            for box in edits:
+                text = box.get("text", "")
+                if box.get("span_count") != 1 or box.get("direction") != [1.0, 0.0]:
+                    raise ValueError("A changed text box has mixed formatting or rotated text. Export is paused to avoid damaging the original PDF.")
+                if box.get("style_key") != box.get("original_style_key"):
+                    raise ValueError("PDF formatting edits are not yet supported safely. Revert the style change before export.")
+                if any(ord(char) > 255 for char in text) or "\n" in text:
+                    raise ValueError("A changed text box needs a non-Latin font or multiple lines. Export is paused to avoid losing text.")
+                font = str(box.get("font", "")).lower()
+                if not any(name in font for name in ("helvetica", "times", "courier")):
+                    raise ValueError(f"The font {box.get('font')} cannot yet be restored reliably. Export is paused.")
+                width = fitz.get_text_length(text, fontname=_font_name(box), fontsize=float(box["size"]))
+                if width > float(box["w"]) + 2:
+                    raise ValueError("A rewrite does not fit its original text box. Shorten it before exporting.")
+                rect = fitz.Rect(box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"])
+                for other in doc["pages"][box["page"]]["boxes"]:
+                    if other["id"] != box["id"]:
+                        other_rect = fitz.Rect(other["x"], other["y"], other["x"] + other["w"], other["y"] + other["h"])
+                        if rect.intersects(other_rect):
+                            raise ValueError("A changed text box overlaps another box. Export is paused to protect surrounding text.")
+            for box in edits:
+                page = out_doc[box["page"]]
+                rect = fitz.Rect(box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"])
+                page.add_redact_annot(rect, fill=False, cross_out=False)
+            for page in out_doc:
+                page.apply_redactions(images=0, graphics=0, text=0)
+            for box in edits:
+                out_doc[box["page"]].insert_text(
+                    tuple(box["origin"]), box.get("text", ""), fontname=_font_name(box),
+                    fontsize=float(box["size"]), color=_hex_to_rgb(str(box["color"])),
+                )
+            out_doc.save(str(path))
+        finally:
+            out_doc.close()
+        return path
+    if str(doc.get("source_filename", "")).lower().endswith(".pdf"):
+        raise ValueError("This document predates original-PDF preservation. Re-upload it before exporting.")
     out_doc = fitz.open()
     for page in doc.get("pages", []):
         pdf_page = out_doc.new_page(width=float(page.get("width", 595)), height=float(page.get("height", 842)))
@@ -312,7 +375,6 @@ def export_pdf(doc: dict) -> Path:
                         (box["x"], cursor_y), line, fontname=_font_name(box), fontsize=size, color=color
                     )
                     cursor_y += size * 1.25
-    path = _docs_dir() / f"{doc['id']}-export.pdf"
     out_doc.save(str(path))
     out_doc.close()
     return path

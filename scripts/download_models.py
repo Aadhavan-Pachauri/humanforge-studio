@@ -27,7 +27,7 @@ def main(keys: list[str]) -> int:
     print("This can take a while on the first run. Press Ctrl+C to cancel.\n")
 
     try:
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import hf_hub_download, snapshot_download
     except Exception:
         print("huggingface_hub is not installed. Run ./run.sh --download-models", file=sys.stderr)
         return 1
@@ -36,7 +36,11 @@ def main(keys: list[str]) -> int:
     started = time.time()
     for spec in specs:
         print(f"Downloading {spec.repo} ...", flush=True)
-        snapshot_download(repo_id=spec.repo, cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None, resume_download=True)
+        filename = spec.spec.get("file")
+        if filename:
+            hf_hub_download(repo_id=spec.repo, filename=str(filename), cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None)
+        else:
+            snapshot_download(repo_id=spec.repo, cache_dir=str(manager.hf_cache_dir()), token=os.environ.get("HF_TOKEN") or None, resume_download=True)
         print(f"Ready: {spec.key} ({'downloaded' if manager.is_downloaded(spec.repo) else 'check cache'})")
     print(f"\nDone in {time.time() - started:.1f}s. Start the app with ./run.sh")
     return 0

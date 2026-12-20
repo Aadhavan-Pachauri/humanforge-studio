@@ -303,7 +303,7 @@ def _match_form(replacement: str, matched: str) -> str:
 
 _STARTER_RE = re.compile(
     r"(?:Also|Moreover|Furthermore|Additionally|And|So|Notably|Beyond that|On top of that|"
-    r"Worth saying:|One thing matters here:|One detail:|It'?s worth noting that|"
+    r"Worth saying:|One thing matters here:|One detail:|It'?s worth noting that|It is worth noting that|"
     r"It is (?:important|worth) to note that|It'?s important to note that)[,:]?\s+",
     re.I,
 )

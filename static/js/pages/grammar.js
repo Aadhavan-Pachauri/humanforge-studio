@@ -36,7 +36,7 @@
         })();
         $("#grResults", view).innerHTML = `
           <div class="grid grid-3">
-            <div class="card"><div class="gauge-wrap">${HF.ring(res.score / 100, "SCORE", "/ 100")}<div><div class="stat-label">Writing score</div><strong>${res.score} / 100</strong><p class="muted small">${res.issues.length} issue${res.issues.length === 1 ? "" : "s"} in ${res.stats.words} words</p></div></div></div>
+            <div class="card"><div class="gauge-wrap">${HF.ring(res.score / 100, "SCORE", "/ 100")}<div><div class="stat-label">Writing score</div><strong>${res.score} / 100</strong><p class="muted small">${res.issues.length} issue${res.issues.length === 1 ? "" : "s"} in ${res.stats.words} words<br>Engine: ${HF.esc(res.engine || "local")}</p></div></div></div>
             <div class="card"><h3>By category</h3>${Object.entries(byCat).length ? Object.entries(byCat).map(([c, n]) => `<div class="space-between" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${HF.esc(c)}</span><span class="pill pill-warn">${n}</span></div>`).join("") : `<p class="muted">No issues categorised.</p>`}</div>
             <div class="card"><h3>Corrected text</h3><p class="muted small">All suggestions applied. Review before you publish — context always wins.</p><div class="output-pane" style="min-height:120px" id="grCorrected">${HF.esc(res.corrected)}</div><div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" id="grApply" type="button">Use corrected text</button><button class="btn btn-sm btn-ghost" id="grCopy" type="button">Copy</button></div></div>
           </div>
