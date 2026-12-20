@@ -17,8 +17,15 @@ if [[ -f "$ROOT/.env.kaggle" ]]; then
   set -a; . "$ROOT/.env.kaggle"; set +a
 fi
 DB_PASSWORD="${HYCANVAS_DB_PASSWORD:-$(python3 -c 'import secrets; print(secrets.token_hex(16))')}"
-PYBIN="$ROOT/.venv/bin/python"
-[[ -x "$PYBIN" ]] || { echo "Run ./run.sh --kaggle so the Python environment is created first." >&2; exit 1; }
+if [[ -x "$ROOT/.venv/bin/python" ]] && "$ROOT/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
+  PYBIN="$ROOT/.venv/bin/python"
+else
+  PYBIN="${PYTHON:-python3}"
+fi
+"$PYBIN" -c 'import fastapi, aiohttp' >/dev/null 2>&1 || {
+  echo "Python dependencies are missing. Run ./run.sh --kaggle first." >&2
+  exit 1
+}
 
 # Kaggle images vary. Install only missing system prerequisites, and never
 # assume Docker is available (it usually is not inside a notebook).

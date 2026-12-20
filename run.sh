@@ -53,21 +53,39 @@ if ! command -v "$PY" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ ! -x .venv/bin/python ]]; then
+# Prefer an isolated venv, but Kaggle images often ship Python without
+# ensurepip, so fall back to the notebook's own environment instead of failing.
+PYBIN=""
+if [[ -x .venv/bin/python ]] && .venv/bin/python -m pip --version >/dev/null 2>&1; then
+  PYBIN=".venv/bin/python"
+elif [[ "${HUMANFORGE_NO_VENV:-0}" != "1" ]]; then
   echo "==> Creating virtual environment (.venv)"
-  "$PY" -m venv .venv
+  rm -rf .venv
+  if "$PY" -m venv .venv >/dev/null 2>&1 && .venv/bin/python -m pip --version >/dev/null 2>&1; then
+    PYBIN=".venv/bin/python"
+  else
+    echo "warning: virtual environment unavailable (Kaggle images often lack ensurepip);" >&2
+    echo "         using the current Python environment instead." >&2
+    rm -rf .venv
+  fi
 fi
-PYBIN=".venv/bin/python"
-PIP=".venv/bin/pip"
+if [[ -z "$PYBIN" ]]; then
+  if ! "$PY" -m pip --version >/dev/null 2>&1; then
+    echo "error: $PY has no pip. Install pip or provide PYTHON=/path/to/python with pip." >&2
+    exit 1
+  fi
+  PYBIN="$PY"
+fi
+echo "==> Python: $PYBIN"
 
 echo "==> Installing core dependencies"
-"$PIP" install -q --upgrade pip
-"$PIP" install -q -r requirements.txt
+"$PYBIN" -m pip install -q --upgrade pip || true
+"$PYBIN" -m pip install -q -r requirements.txt
 
 if [[ "$DOWNLOAD" == "1" ]]; then
   echo "==> Installing neural runtime (torch / transformers / bitsandbytes)"
   echo "    This is a large download on CUDA hosts. On CPU-only machines it still installs a CPU build."
-  "$PIP" install -q -r requirements-models.txt || echo "warning: neural runtime install had issues; demo mode will still work" >&2
+  "$PYBIN" -m pip install -q -r requirements-models.txt || echo "warning: neural runtime install had issues; demo mode will still work" >&2
   echo "==> Downloading model weights (resumable, cached in data/models)"
   "$PYBIN" scripts/download_models.py humanizer detector grammar summarizer writer
   ALLOW_DL=1
