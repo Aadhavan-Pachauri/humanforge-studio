@@ -1,35 +1,40 @@
 # HumanForge
 
-Kaggle-hosted writing tools and the actual HyCanvas design editor, reached
-through one free Cloudflare tunnel. Your device is only a browser.
+Cloud-notebook-hosted (Colab or Kaggle) writing tools and the actual HyCanvas
+design editor, reached through one free Cloudflare tunnel. Your device is
+only a browser.
 
 The writing layout follows QuillBot's public editor: compact navigation,
 mode tabs, two large text panes, bottom actions and a right-hand tool rail.
 The code, branding and assets are independent; this is not an official
 QuillBot product and does not contain its proprietary models.
 
-## Kaggle startup
+## One-line startup (Colab or Kaggle)
 
-Enable **GPU T4 x2** and **Internet** in your notebook settings. In a Kaggle
-shell cell (`%%bash` on its first line):
+Enable a **T4 GPU runtime** and **Internet** first (Colab: Runtime → Change
+runtime type → T4; Kaggle: Settings → Accelerator → GPU T4 x2). Then run this
+single line — in a notebook **Python cell** (leading `!`), or a shell:
 
 ```bash
-git clone https://github.com/Aadhavan-Pachauri/humanforge-studio.git
-cd humanforge-studio
-./run.sh --kaggle --download-models
+!git clone https://github.com/Aadhavan-Pachauri/humanforge-studio.git && cd humanforge-studio && ./run.sh --cloud
 ```
+
+`--cloud` is the environment-neutral name; `--kaggle` remains an alias. The
+command builds everything on the notebook VM, starts services detached,
+prints the public URL and returns — the cell finishes but the workspace keeps
+running until the runtime session ends. Stop with `bash scripts/kaggle-stop.sh`.
 
 For an existing checkout:
 
 ```bash
-cd /kaggle/working/humanforge-studio
+cd humanforge-studio
 git pull --ff-only
 bash scripts/kaggle-stop.sh
-./run.sh --kaggle
+./run.sh --cloud
 ```
 
 The launcher builds pinned HyCanvas and Prism CUDA backends when needed,
-starts the services on Kaggle and prints the tunnel URL:
+starts the services in your cloud notebook and prints the tunnel URL:
 
 - `/` or `/dashboard`: shared HyCanvas design workspace;
 - `/editor`: design editor, including **PDF** and **Humanizer** rail tabs;

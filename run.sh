@@ -2,7 +2,8 @@
 # HumanForge Studio — one-command setup + launch.
 #
 #   ./run.sh                       set up (if needed) and start in demo-capable auto mode
-#   ./run.sh --kaggle              Kaggle-only: HyCanvas + API + Cloudflare tunnel
+#   ./run.sh --cloud               Colab or Kaggle: HyCanvas + API + Cloudflare tunnel (detached)
+#   ./run.sh --kaggle              alias of --cloud
 #   ./run.sh --download-models     install neural runtime + download 12B Q4 weights
 #   ./run.sh --demo                force local demo engine (no GPU/downloads needed)
 #   ./run.sh --port 9000 --host 0.0.0.0
@@ -15,6 +16,7 @@ cd "$ROOT"
 
 MODE="auto"
 KAGGLE=0
+CLOUD=0
 PORT="${HUMANFORGE_PORT:-8787}"
 HOST="${HUMANFORGE_HOST:-127.0.0.1}"
 GPU_MODE="${HUMANFORGE_GPU_MODE:-dedicated}"
@@ -23,7 +25,7 @@ ALLOW_DL="${HUMANFORGE_ALLOW_DOWNLOAD:-0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --kaggle) KAGGLE=1; shift ;;
+    --kaggle|--cloud) KAGGLE=1; CLOUD=1; shift ;;
     --download-models) DOWNLOAD=1; shift ;;
     --demo) MODE="demo"; shift ;;
     --real) MODE="real"; shift ;;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop the services started by scripts/kaggle.sh (detached mode).
+# Stop the services started by scripts/kaggle.sh / --cloud (detached mode).
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,6 +38,15 @@ for pid in "${PIDS[@]}"; do
     kill -9 "$pid" 2>/dev/null || true
   fi
 done
+# Stop the repo-local embedded PostgreSQL, if running (pidfile-managed).
+if [[ -x "$ROOT/third_party/postgres-embedded/bin/pg_ctl" && -f "$ROOT/data/postgres/postmaster.pid" ]]; then
+  if [[ "$(id -u)" == "0" ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u nobody -- "$ROOT/third_party/postgres-embedded/bin/pg_ctl" -D "$ROOT/data/postgres" -w -m fast stop >/dev/null 2>&1 || true
+  else
+    "$ROOT/third_party/postgres-embedded/bin/pg_ctl" -D "$ROOT/data/postgres" -w -m fast stop >/dev/null 2>&1 || true
+  fi
+fi
+
 # A crashed API may leave a model server behind. Stop only our own recorded
 # llama-server children, never unrelated NVIDIA/Python processes.
 for pidfile in "${HUMANFORGE_DATA_DIR:-$ROOT/data}"/runtime/*.pid; do

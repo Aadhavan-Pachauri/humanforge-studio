@@ -1,6 +1,9 @@
-# Kaggle workspace
+# Cloud notebook workspace (Colab or Kaggle)
 
-All serving and inference happens on Kaggle. Your device needs only a browser.
+All serving and inference happens in your cloud notebook runtime. Your device
+needs only a browser. `./run.sh --cloud` is the supported entry point
+(`--kaggle` is an alias); services start detached so the launching cell can
+finish while the workspace keeps running.
 
 ```text
 browser -> free Cloudflare quick tunnel -> gateway :8790
@@ -16,7 +19,7 @@ In a Kaggle shell cell (use `%%bash` as the first line):
 cd /kaggle/working/humanforge-studio
 git pull --ff-only
 bash scripts/kaggle-stop.sh
-./run.sh --kaggle
+./run.sh --cloud
 ```
 
 Enable **GPU T4 x2** and Internet in Kaggle's session settings. A CPU notebook
@@ -34,7 +37,7 @@ The first build is substantial. For live notebook output use Python:
 ```python
 import os, subprocess
 proc = subprocess.Popen(
-    ["bash", "-lc", "cd /kaggle/working/humanforge-studio && ./run.sh --kaggle"],
+    ["bash", "-lc", "cd /kaggle/working/humanforge-studio && ./run.sh --cloud"],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     env={**os.environ, "PYTHONUNBUFFERED": "1"},
 )

@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Kaggle-only deployment: build HyCanvas + HumanForge, then expose one
-# shared public Cloudflare quick tunnel. Nothing is installed on the
-# viewer's device. Run from the repository root on a Linux Kaggle notebook.
+# Cloud-notebook deployment (Google Colab or Kaggle): build HyCanvas +
+# HumanForge, then expose one shared public Cloudflare quick tunnel.
+# Services start detached, so this script prints the URL and returns;
+# the notebook cell does not need to stay alive.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "Kaggle deployment requires Linux. Use ./run.sh for local development." >&2
+  echo "Cloud deployment requires Linux (Colab/Kaggle). Use ./run.sh for local development." >&2
   exit 1
 fi
+if [[ -d /content ]]; then CLOUD_ENV="Google Colab"
+elif [[ -d /kaggle ]]; then CLOUD_ENV="Kaggle"
+else CLOUD_ENV="Linux cloud notebook"; fi
+echo "==> Environment: $CLOUD_ENV"
 
 export DEBIAN_FRONTEND=noninteractive
 mkdir -p data logs third_party
@@ -19,11 +24,11 @@ fi
 export HUMANFORGE_ACCESS="${HUMANFORGE_ACCESS:-public}"
 export HUMANFORGE_ENGINE="${HUMANFORGE_ENGINE:-real}"
 echo "==> Access: $HUMANFORGE_ACCESS. In public mode anyone with the URL can view/edit the shared workspace and use the GPUs."
-echo "==> Checking Kaggle GPUs (visible hardware is not the same as a loaded model)"
+echo "==> Checking GPUs (visible hardware is not the same as a loaded model)"
 if command -v nvidia-smi >/dev/null 2>&1; then
   nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv || true
 else
-  echo "No NVIDIA GPU detected. Enable Kaggle Settings > Accelerator > GPU T4 x2. Models will not silently run as CPU rules."
+  echo "No NVIDIA GPU detected. Enable a T4 GPU runtime (Colab: Runtime > Change runtime type; Kaggle: Settings > Accelerator). Models will not silently run as CPU rules."
 fi
 DB_PASSWORD="${HYCANVAS_DB_PASSWORD:-$(python3 -c 'import secrets; print(secrets.token_hex(16))')}"
 if [[ -x "$ROOT/.venv/bin/python" ]] && "$ROOT/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
@@ -32,18 +37,19 @@ else
   PYBIN="${PYTHON:-python3}"
 fi
 "$PYBIN" -c 'import fastapi, aiohttp' >/dev/null 2>&1 || {
-  echo "Python dependencies are missing. Run ./run.sh --kaggle first." >&2
+  echo "Python dependencies are missing. Run ./run.sh --cloud first." >&2
   exit 1
 }
 
-# Kaggle images vary. Install only missing system prerequisites, and never
-# assume Docker is available (it usually is not inside a notebook).
-if ! command -v psql >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+# curl is needed for the pinned Node/Go/cloudflared downloads. PostgreSQL is
+# handled below: managed DATABASE_URL first, then system PostgreSQL, then a
+# repo-local embedded server. Docker is never assumed available.
+if ! command -v curl >/dev/null 2>&1; then
   if [[ "$(id -u)" == "0" ]] && command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y -qq postgresql postgresql-contrib curl ca-certificates tar xz-utils >/dev/null
+    apt-get install -y -qq curl ca-certificates tar xz-utils >/dev/null
   else
-    echo "PostgreSQL and curl are required. Install them in the Kaggle image or use a managed DATABASE_URL." >&2
+    echo "curl is required. Install it in the notebook image or set DATABASE_URL to skip local downloads." >&2
     exit 1
   fi
 fi
@@ -112,27 +118,87 @@ if [[ ! -x dist/hycanvas ]] || [[ "$(cat .humanforge-build 2>/dev/null || true)"
 fi
 
 # Start PostgreSQL. A managed DATABASE_URL can be supplied instead.
+# Order: external DATABASE_URL -> already-running system server -> apt system
+# package (root only) -> repo-local embedded PostgreSQL (no systemd needed).
+PG_EMBEDDED_HOME="$ROOT/third_party/postgres-embedded"
+PGDATA="$ROOT/data/postgres"
+PGPORT_EMBEDDED=55432
+pg_ready_on() { pg_isready -h 127.0.0.1 -p "$1" -q >/dev/null 2>&1; }
+
+start_embedded_postgres() {
+  local version="16.4.0" arch="$GOARCH" url="" ok=0
+  mkdir -p "$PG_EMBEDDED_HOME" "$PGDATA"
+  if [[ ! -x "$PG_EMBEDDED_HOME/bin/pg_ctl" ]]; then
+    for mirror in \
+      "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-$arch/$version/embedded-postgres-binaries-linux-$arch-$version.txz" \
+      "https://maven-central.storage-download.googleapis.com/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-$arch/$version/embedded-postgres-binaries-linux-$arch-$version.txz" \
+      "https://repo.maven.apache.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-$arch/$version/embedded-postgres-binaries-linux-$arch-$version.txz"; do
+      echo "==> Downloading embedded PostgreSQL from $mirror"
+      if curl -fsSL "$mirror" -o /tmp/humanforge-postgres.txz && tar -xJf /tmp/humanforge-postgres.txz -C "$PG_EMBEDDED_HOME"; then
+        ok=1; break
+      fi
+    done
+    [[ "$ok" == "1" ]] || return 1
+  fi
+  # PostgreSQL refuses to run as root; drop to nobody when root (Colab).
+  local run_as=()
+  if [[ "$(id -u)" == "0" ]]; then
+    local pg_group
+    pg_group="$(id -gn nobody 2>/dev/null || echo nogroup)"
+    chown -R "$(id -u nobody):$(id -gn nobody 2>/dev/null || echo "$pg_group")" "$PGDATA" "$PG_EMBEDDED_HOME" 2>/dev/null || chown -R nobody "$PGDATA" "$PG_EMBEDDED_HOME" || true
+    chmod 700 "$PGDATA"
+    run_as=(runuser -u nobody --)
+  fi
+  if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
+    "${run_as[@]}" "$PG_EMBEDDED_HOME/bin/initdb" -D "$PGDATA" -U postgres \
+      --auth-local=trust --auth-host=trust -E UTF8 --locale=C >/dev/null || return 1
+  fi
+  if ! pg_ready_on "$PGPORT_EMBEDDED"; then
+    "${run_as[@]}" "$PG_EMBEDDED_HOME/bin/pg_ctl" -D "$PGDATA" -l "$ROOT/logs/postgres.log" -w \
+      -o "-p $PGPORT_EMBEDDED -h 127.0.0.1 -k $PGDATA" start || return 1
+  fi
+  pg_ready_on "$PGPORT_EMBEDDED" || return 1
+  "$PG_EMBEDDED_HOME/bin/psql" -h 127.0.0.1 -p "$PGPORT_EMBEDDED" -U postgres -tc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || \
+    "$PG_EMBEDDED_HOME/bin/createdb" -h 127.0.0.1 -p "$PGPORT_EMBEDDED" -U postgres hycanvas
+  export DATABASE_URL="postgresql://postgres@127.0.0.1:$PGPORT_EMBEDDED/hycanvas?schema=public"
+  echo "==> Using embedded PostgreSQL on 127.0.0.1:$PGPORT_EMBEDDED (data: $PGDATA)"
+}
+
 if [[ -z "${DATABASE_URL:-}" ]]; then
-  if command -v pg_isready >/dev/null 2>&1 && ! pg_isready -q; then
-    if [[ "$(id -u)" == "0" ]] && command -v service >/dev/null 2>&1; then
-      service postgresql start >/dev/null || true
+  system_pg=0
+  if command -v pg_isready >/dev/null 2>&1 && pg_ready_on 5432; then
+    system_pg=1
+  elif command -v pg_isready >/dev/null 2>&1; then
+    if command -v psql >/dev/null 2>&1 && [[ "$(id -u)" == "0" ]] && command -v service >/dev/null 2>&1; then
+      service postgresql start >/dev/null 2>&1 || true
+      pg_ready_on 5432 && system_pg=1
+    fi
+    if [[ "$system_pg" == "0" && "$(id -u)" == "0" ]] && command -v apt-get >/dev/null 2>&1 && ! command -v psql >/dev/null 2>&1; then
+      apt-get update -qq && apt-get install -y -qq postgresql >/dev/null 2>&1 || true
+      command -v service >/dev/null 2>&1 && service postgresql start >/dev/null 2>&1 || true
+      pg_ready_on 5432 && system_pg=1
     fi
   fi
-  if ! pg_isready -q; then
-    echo "PostgreSQL is not accepting connections. Set DATABASE_URL to a managed instance." >&2
+  if [[ "$system_pg" == "1" ]]; then
+    if [[ "$(id -u)" == "0" ]]; then
+      runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
+        runuser -u postgres -- psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
+      runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || \
+        runuser -u postgres -- createdb -O hycanvas hycanvas
+    else
+      psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
+        psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
+      psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || createdb -O hycanvas hycanvas
+    fi
+    export DATABASE_URL="postgresql://hycanvas:${DB_PASSWORD}@127.0.0.1:5432/hycanvas?schema=public"
+  elif start_embedded_postgres; then
+    :
+  else
+    echo "PostgreSQL could not start (system and embedded paths failed)." >&2
+    echo "Set DATABASE_URL to a managed PostgreSQL instance and rerun." >&2
+    tail -n 40 "$ROOT/logs/postgres.log" >&2 2>/dev/null || true
     exit 1
   fi
-  if [[ "$(id -u)" == "0" ]]; then
-    runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
-      runuser -u postgres -- psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
-    runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || \
-      runuser -u postgres -- createdb -O hycanvas hycanvas
-  else
-    psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='hycanvas'" | grep -q 1 || \
-      psql -c "CREATE ROLE hycanvas LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
-    psql -tAc "SELECT 1 FROM pg_database WHERE datname='hycanvas'" | grep -q 1 || createdb -O hycanvas hycanvas
-  fi
-  export DATABASE_URL="postgresql://hycanvas:${DB_PASSWORD}@127.0.0.1:5432/hycanvas?schema=public"
 fi
 
 # Internal application/database secrets remain private to Kaggle. They do not
@@ -205,7 +271,7 @@ start_bg() {
 }
 
 # The writing API and gateway bind to loopback only. The tunnel is the only
-# public path, and every gateway route requires Basic Auth.
+# public path. Default access is the requested public shared workspace.
 start_bg writer env HUMANFORGE_HOST=127.0.0.1 HUMANFORGE_PORT=8787 PYTHONPATH="$ROOT" \
   "$PYBIN" -m uvicorn app.main:app --app-dir "$ROOT" --host 127.0.0.1 --port 8787
 WRITER_PID="$LAST_PID"
@@ -290,7 +356,7 @@ fi
 STARTUP_COMPLETE=1
 cat <<EOF
 
-HumanForge Kaggle workspace is ready.
+HumanForge cloud workspace is ready ($CLOUD_ENV).
 
 Public URL:   $PUBLIC_URL
 Writing app:  $PUBLIC_URL/writing
