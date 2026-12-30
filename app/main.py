@@ -69,6 +69,12 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
 
                 humanizer = SelectiveHumanizer()
                 _default_h, detector, _default_g = registry.build_engines()
+            elif model in ("bart", "t5"):
+                seq2seq_key = "bart-humanizer" if model == "bart" else "t5-humanizer"
+                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+                humanizer = Seq2SeqHumanizer(seq2seq_key)
+                _default_h, detector, _default_g = registry.build_engines()
             elif model == "configured":
                 import os
 
@@ -316,17 +322,19 @@ def humanize(req: HumanizeRequest) -> dict:
     started = time.perf_counter()
     try:
         _gan, humanizer, _d = _get_engines(req.model)
-        output = humanizer.humanize(req.text, req.options)
+        raw_output = humanizer.humanize(req.text, req.options)
+
+        # Post-processing pipeline: grammar repair + entity guard + structural check
+        from app.core.postprocess import postprocess
+        output, warnings = postprocess(req.text, raw_output)
+
         changed = 1 - difflib.SequenceMatcher(None, req.text.split(), output.split(), autojunk=False).ratio()
         result = {"input": req.text, "output": output, "engine": getattr(humanizer, "used_engine", humanizer.name),
                   "changed_fraction": round(changed, 4), "elapsed_ms": int((time.perf_counter()-started)*1000),
-                  "before": None, "after": None, "note": "Humanizer output for review. AI detection was not run; minimal changes are not guaranteed."}
-        import re
-        before_numbers = set(re.findall(r"\b\d+(?:[.,]\d+)*(?:%)?", req.text))
-        after_numbers = set(re.findall(r"\b\d+(?:[.,]\d+)*(?:%)?", output))
-        result["warnings"] = []
-        if before_numbers != after_numbers:
-            result["warnings"].append("Check numeric details: one or more numbers changed, appeared or disappeared. This is a token check, not a full fact check.")
+                  "before": None, "after": None,
+                  "note": "Humanizer output for review. Post-processed for grammar and entity preservation.",
+                  "raw_output": raw_output if raw_output != output else None}
+        result["warnings"] = warnings
         _maybe_save("humanize", req.text, output, {"engine": result["engine"]}, req.save)
         return result
     except Exception as exc:

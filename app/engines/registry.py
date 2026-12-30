@@ -100,6 +100,9 @@ def _neural_ready(key: str) -> bool:
         spec = manager.get_spec(key)
     except KeyError:
         return False
+    if spec.spec.get("backend") == "seq2seq":
+        # seq2seq models need torch/transformers, not llama.cpp
+        return manager.downloaded_path(spec) is not None
     return manager.is_downloaded(spec.repo)
 
 

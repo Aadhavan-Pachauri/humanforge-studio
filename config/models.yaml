@@ -36,6 +36,53 @@ paraphraser:
     General instruction model for substantial paraphrasing, NOT a specialised
     humanizer. Optional large download. May be replaced with a GGUF checkpoint.
 
+# ---------------------------------------------------------------------------
+# Encoder-decoder humanizers (BERT family): small, fast, Mac-friendly.
+# BART-large is the proven one from arXiv:2604.11687 (beats Mistral-7B on
+# BERTScore 0.924, ROUGE-L 0.566, chrF++ 55.92 for AI-to-Human style transfer).
+# Flan-T5-base is Apache-2.0, 250M params, lower quality but fastest.
+# These optimize for similarity to human reference text, NOT detector bypass.
+# For detector bypass, use the 12B humanizer above.
+# ---------------------------------------------------------------------------
+
+bart-humanizer:
+  id: cive202/humanize-ai-text-bart-large
+  name: BART-large Humanizer (406M)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.406
+  size_gb: 1.63
+  download_gb: 1.63
+  license: MIT
+  max_length: 1024
+  prompt_prefix: "humanize: "
+  arxiv: "2604.11687"
+  metrics:
+    bertscore_f1: 0.924
+    rouge_l: 0.566
+    chrf_plus: 55.92
+  notes: >
+    Fine-tuned BART-large for AI-to-Human rewriting. Encoder-decoder
+    architecture gives structural advantage for constrained rewriting.
+    Task prefix: "humanize: {text}". Beam search with no_repeat_ngram_size=3.
+    From arXiv:2604.11687 — outperforms 17x larger Mistral-7B QLoRA on
+    BERTScore, ROUGE-L, and chrF++. Not optimized for detector bypass.
+
+t5-humanizer:
+  id: danibor/flan-t5-base-humanizer
+  name: Flan-T5-base Humanizer (250M)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.99
+  download_gb: 0.99
+  license: Apache-2.0
+  max_length: 512
+  prompt_prefix: "humanize: "
+  notes: >
+    Fine-tuned Flan-T5-base. Undocumented training data. Lower quality
+    than BART-large but faster and Apache-2.0 licensed. Same task prefix.
+
 detector:
   # Fast, calibrated token/sentence classifier. Produces the underlined spans.
   id: desklib/ai-text-detector-v1.01

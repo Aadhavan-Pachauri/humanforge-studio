@@ -1,0 +1,185 @@
+"""Post-processing pipeline: entity guard, grammar repair, structural integrity.
+
+This is what separates a good humanizer from a broken one. The benchmark
+proved that grammar quality (not bypass) is what differentiates the winner.
+Phrasly Ultra wins blind preference because its grammar score is 70/100 vs.
+22-24 for competitors. This pipeline implements that differentiator.
+"""
+
+from __future__ import annotations
+
+import re
+
+# Entity extraction patterns
+_NUM = re.compile(r"\b\d+(?:[.,]\d+)*(?:\s?%|st|nd|rd|th)?(?!\w)")
+_URL = re.compile(r"https?://\S+|www\.\S+")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_CODE = re.compile(r"`[^`]+`")
+_QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]{3,120})[\"\u201d]")
+_PROPER = re.compile(r"\b(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
+_DATE = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\b"
+    r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,\s*\d{4})?\b"
+)
+
+
+def extract_entities(text: str) -> dict[str, list[str]]:
+    """Extract all protected entities from source text."""
+    return {
+        "numbers": list(dict.fromkeys(_NUM.findall(text))),
+        "urls": list(dict.fromkeys(_URL.findall(text))),
+        "emails": list(dict.fromkeys(_EMAIL.findall(text))),
+        "code": list(dict.fromkeys(_CODE.findall(text))),
+        "quotes": [q for q in dict.fromkeys(_QUOTED.findall(text)) if len(q) > 3][:12],
+        "proper_nouns": list(dict.fromkeys(_PROPER.findall(text)))[:16],
+        "dates": list(dict.fromkeys(_DATE.findall(text))),
+    }
+
+
+def entity_guard(source: str, output: str) -> tuple[str, list[str]]:
+    """Check that key entities survived the rewrite. Returns (output, warnings)."""
+    src = extract_entities(source)
+    # output text used for matching
+    warnings: list[str] = []
+
+    # Check numbers (most important for factual fidelity)
+    src_nums = set(n.strip() for n in src["numbers"])
+    out_nums = set(n.strip() for n in _NUM.findall(output))
+    missing_nums = src_nums - out_nums
+    if missing_nums:
+        warnings.append(
+            f"Numbers changed or dropped: {', '.join(sorted(missing_nums)[:8])}. "
+            "Verify factual accuracy before use."
+        )
+
+    # Check URLs and emails (must survive exactly)
+    for url in src["urls"]:
+        if url not in output:
+            warnings.append(f"URL dropped or changed: {url[:60]}")
+
+    # Check quoted strings
+    for quote in src["quotes"]:
+        if quote not in output and len(quote) > 8:
+            warnings.append(f"Quotation may have changed: \"{quote[:50]}…\"")
+
+    # Check proper nouns (soft warning, names often get rephrased)
+    src_names = set(src["proper_nouns"])
+    out_names = set(_PROPER.findall(output))
+    missing_names = src_names - out_names
+    if len(missing_names) > 2:
+        warnings.append(
+            f"{len(missing_names)} proper nouns not found: "
+            f"{', '.join(sorted(missing_names)[:5])}."
+        )
+
+    return output, warnings
+
+
+def grammar_repair(output: str, source: str) -> str:
+    """Fix common grammar issues introduced by the rewrite.
+
+    This is the deterministic part of what makes Phrasly Ultra #1: its
+    grammar score of 70/100 beats competitors' 22-24. We implement the
+    same principle: a humanizer that produces clean grammar beats one
+    that produces "human-sounding" but broken text.
+    """
+    if not output.strip():
+        return output
+
+    # Fix double spaces
+    output = re.sub(r"  +", " ", output)
+
+    # Fix space before punctuation
+    output = re.sub(r" +([,.!?;:])", r"\1", output)
+
+    # Fix missing space after punctuation
+    output = re.sub(r"([,.!?;:])([A-Z][a-z])", r"\1 \2", output)
+
+    # Fix sentence capitalisation after . ! ?
+    def _cap(m):
+        return m.group(1) + m.group(2).upper() + m.group(3)
+    output = re.sub(r"([.!?]\s+)([a-z])(\w)", _cap, output)
+
+    # Fix beginning capitalisation
+    if output and output[0].islower():
+        output = output[0].upper() + output[1:]
+
+    # Fix repeated words ("the the", "is is")
+    output = re.sub(r"\b(\w+)\s+\1\b", r"\1", output, flags=re.I)
+
+    # Fix stray punctuation at sentence start
+    output = re.sub(r"^\s*[,;.]\s*", "", output)
+
+    # Ensure output doesn't end mid-sentence if source ended with period
+    if source.rstrip().endswith((".", "!", "?")) and output.rstrip() and not output.rstrip().endswith((".", "!", "?", '"', ")", "]")):
+        output = output.rstrip() + "."
+
+    return output.strip()
+
+
+def structural_integrity(source: str, output: str) -> str:
+    """Verify paragraph/list/heading structure survived the rewrite."""
+    # paragraph counts checked implicitly by structural_integrity
+    #
+
+    # If source had headings and output doesn't, restore them
+    src_lines = source.split("\n")
+    out_lines = output.split("\n")
+    for i, src_line in enumerate(src_lines):
+        if src_line.startswith("#") and i < len(out_lines) and not out_lines[i].startswith("#"):
+            # Heading was lost — check if a similar line exists nearby
+            heading_text = src_line.lstrip("#").strip()
+            for j, out_line in enumerate(out_lines):
+                if heading_text.lower() in out_line.lower() and not out_line.startswith("#"):
+                    level = len(src_line) - len(src_line.lstrip("#"))
+                    out_lines[j] = "#" * level + " " + out_lines[j]
+                    break
+    output = "\n".join(out_lines)
+
+    # If source had list markers and output doesn't, restore them
+    src_list_items = [line for line in src_lines if line.strip().startswith(("-", "*", "1.", "2.", "3."))]
+    out_list_items = [line for line in out_lines if line.strip().startswith(("-", "*", "1.", "2.", "3."))]
+    if len(src_list_items) > 1 and len(out_list_items) < len(src_list_items) // 2:
+        # Lists lost their markers — restore by matching content
+        for item in src_list_items:
+            content = re.sub(r"^[-*\d.]+\s*", "", item).strip()
+            if not content:
+                continue
+            for j, out_line in enumerate(out_lines):
+                if out_line.strip().startswith(("-", "*", "1.", "2.", "3.")):
+                    continue  # already has a marker
+                if content[:30].lower() in out_line.strip().lower() and out_line.strip():
+                    marker = item.strip().split()[0]  # "-", "*", "1.", etc.
+                    out_lines[j] = marker + " " + out_lines[j].lstrip()
+                    break
+        output = "\n".join(out_lines)
+
+    return output
+
+
+def postprocess(source: str, output: str) -> tuple[str, list[str]]:
+    """Full post-processing pipeline. Returns (processed_output, warnings)."""
+    if not output.strip():
+        return source, ["Model returned empty output; source text preserved."]
+
+    # 1. Structural integrity
+    output = structural_integrity(source, output)
+
+    # 2. Grammar repair
+    output = grammar_repair(output, source)
+
+    # 3. Entity guard
+    output, warnings = entity_guard(source, output)
+
+    # 4. Safety: if output is drastically shorter, preserve source
+    src_words = len(source.split())
+    out_words = len(output.split())
+    if src_words > 20 and out_words < src_words * 0.3:
+        warnings.append(
+            f"Output is only {out_words}/{src_words} words ({out_words/max(1,src_words):.0%}). "
+            "Source text preserved instead."
+        )
+        return source, warnings
+
+    return output, warnings

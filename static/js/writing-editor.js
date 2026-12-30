@@ -17,7 +17,7 @@
           <div class="writing-modes" role="tablist" aria-label="${humanizer ? 'Humanizer' : 'Paraphrasing modes'}">
             ${humanizer ? '<button class="active" role="tab" aria-selected="true" type="button">Humanize</button>' : modes.map(m=>`<button type="button" role="tab" data-mode="${m}" aria-selected="${m===draft.mode}" class="${m===draft.mode?'active':''}">${labels[m]}</button>`).join('')}
           </div>
-          <div class="writing-options">${humanizer ? '<span class="pill">12B fine-tune / 2-bit QAT</span>' : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
+          <div class="writing-options">${humanizer ? `<select id="weModel" data-tip-title="Humanizer model" data-tip="12B = specialised detector-bypass model (3.9 GB, Kaggle GPU). BART = 406M encoder-decoder (1.6 GB, runs on Mac, best for style transfer). T5 = 250M encoder-decoder (1 GB, fastest, Apache-2.0)."><option value="auto">Auto (best available)</option><option value="12b">12B Humanizer (IQ2_XS QAT)</option><option value="bart">BART-large (406M)</option><option value="t5">Flan-T5-base (250M)</option><option value="configured">My endpoint</option></select>` : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
         </div>
         ${!humanizer ? `<div class="mode-custom" id="weCustom" ${draft.mode==='custom'?'':'hidden'}><label for="weInstruction">Your mode</label><input id="weInstruction" maxlength="500" placeholder="For example: clear, friendly language for a project update…"></div>` : ''}
         <div class="writing-body">
@@ -119,9 +119,10 @@
       const current=++generation;
       try {
         const isPdf=humanizer && draft.document;
+        const selectedModel = humanizer ? ($('#weModel',view)?.value || 'auto') : 'auto';
         const job = isPdf
-          ? await HF.api(`/api/document/${draft.document}/humanize-jobs`,{method:'POST',body:{model:'auto',options:{}}})
-          : await HF.api('/api/writing-jobs',{method:'POST',body:{kind,request:humanizer?{text,model:'auto',options:{}}:{text,mode:draft.mode,strength:Number($('#weStrength',view).value),custom_instruction:custom}}});
+          ? await HF.api(`/api/document/${draft.document}/humanize-jobs`,{method:'POST',body:{model:selectedModel,options:{}}})
+          : await HF.api('/api/writing-jobs',{method:'POST',body:{kind,request:humanizer?{text,model:selectedModel,options:{}}:{text,mode:draft.mode,strength:Number($('#weStrength',view).value),custom_instruction:custom}}});
         const url=isPdf?`/api/document-jobs/${job.id}`:`/api/writing-jobs/${job.id}`;
         const poll=async()=>{
           if(!document.getElementById('weInput') || current!==generation) {busy=false;return;}
@@ -133,6 +134,7 @@
             if(isPdf){const document=await HF.api(`/api/document/${draft.document}`);result={output:document.pages.flatMap(p=>p.boxes.map(b=>b.text)).join('\n\n'),engine:'Specialised humanizer: PDF text-box job'};}
             lastResult=result;setOutput(result.output);
             if(result.warnings?.length)togglePanel(`<h3>Review required</h3>${result.warnings.map(w=>`<p role="alert">${esc(w)}</p>`).join('')}`);
+            if(result.note)message(result.note);
             draft.versions.push({mode:humanizer?'Humanize':labels[draft.mode],text:result.output});draft.versions=draft.versions.slice(-8);
             $('#weEngine',view).textContent=result.engine || 'Engine not reported';
             message('Completed. Review names, numbers, quotations and formatting before use.');
