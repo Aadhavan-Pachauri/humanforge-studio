@@ -1,12 +1,8 @@
 # Neural runtime. Install with:  ./run.sh --download-models
 # (on a CUDA host; the core app runs without these in demo mode)
-torch>=2.3
-transformers>=4.44,<5.0
-accelerate>=0.33
+# torch/transformers/accelerate/sentencepiece/safetensors are now in
+# requirements.txt (needed for BART/T5 seq2seq humanizers).
 bitsandbytes>=0.43 ; sys_platform == "linux"
-huggingface_hub>=0.24
-safetensors>=0.4
-sentencepiece>=0.2
 # GGUF inference uses the CUDA Prism llama-server built on Kaggle.
 # Do not install an ordinary CPU-only llama-cpp-python wheel as a fallback.
 # Optional image tools for the Document Studio (background removal).

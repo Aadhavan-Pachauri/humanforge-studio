@@ -13,8 +13,10 @@ import re
 import threading
 import time
 
+from app.config import CONFIG_DIR, settings
 from app.core import settings_store
 from app.core.chunking import chunk_text, split_sentences
+from app.models import manager
 from app.schemas import HumanizeOptions
 
 from .base import Detection, DetectorEngine, ModelNotReady
@@ -29,6 +31,79 @@ from .neural_common import (
 
 _AI_LABEL_HINTS = ("ai", "machine", "fake", "generated", "chatgpt", "bot", "synthetic")
 _HUMAN_HINTS = ("human", "real", "genuine", "organic")
+
+
+SENSITIVITY_LOGIT_SHIFT = 4.0
+
+
+def span_threshold(sensitivity: float) -> float:
+    """Map sensitivity 0..1 to the sentence-underline threshold.
+
+    Calibrated on 480 RAID documents (e5-small detector, Platt a=2.153,b=-3.128):
+      0.0 -> 0.90 (strict; ~0.4% false positives, ~83% AI caught)
+      0.5 -> 0.65 (balanced; ~6% false positives, ~91% AI caught)
+      1.0 -> 0.40 (aggressive; flags many borderline sentences)
+    Sensitivity also moves the operating point of every probability (see
+    ``apply_sensitivity``), so both the overall percentage and the underlined
+    spans respond to the slider.
+    """
+    value = max(0.0, min(1.0, float(sensitivity)))
+    return round(max(0.05, min(0.95, 0.90 - 0.50 * value)), 4)
+
+
+def sensitivity_shift(sensitivity: float) -> float:
+    """Logit offset for the 0..1 sensitivity slider (negative = more lenient)."""
+    value = max(0.0, min(1.0, float(sensitivity)))
+    return SENSITIVITY_LOGIT_SHIFT * (value - 0.5)
+
+
+def apply_sensitivity(probability: float, sensitivity: float) -> float:
+    """Move a calibrated AI probability to the slider's operating point.
+
+    At 0.5 the probability is unchanged. Moving the slider up makes the
+    detector more willing to call text AI (higher percentage); moving it down
+    makes it more conservative (lower percentage). The shift is a fixed logit
+    offset of +/-2.0 at the slider ends, so sentence ordering never changes
+    and 0.5 stays the calibrated reference point. Example: a 94% calibrated
+    score reads 69% at sensitivity 0 and 99% at sensitivity 1; a 23% score
+    reads 4% at 0 and 70% at 1.
+    """
+    import math
+
+    value = max(1e-4, min(1 - 1e-4, float(probability)))
+    logit = math.log(value / (1 - value)) + sensitivity_shift(sensitivity)
+    logit = max(-40.0, min(40.0, logit))
+    return 1.0 / (1.0 + math.exp(-logit))
+
+
+def _load_calibration_file() -> dict | None:
+    for path in (settings.data_dir / "detector_calibration.json", CONFIG_DIR / "detector_calibration.json"):
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and "a" in data and "b" in data:
+                    data["source"] = str(path)
+                    return data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return None
+
+
+def load_calibration() -> dict | None:
+    return _load_calibration_file()
+
+
+def apply_calibration(score: float, calibration: dict | None) -> float:
+    """Platt scaling in logit space. Identity when no calibration is present."""
+    value = max(1e-4, min(1 - 1e-4, float(score)))
+    if not calibration:
+        return value
+    import math
+
+    logit = math.log(value / (1 - value))
+    logit = float(calibration["a"]) * logit + float(calibration["b"])
+    logit = max(-40.0, min(40.0, logit))
+    return 1.0 / (1.0 + math.exp(-logit))
 
 
 def _ai_label_index(id2label: dict) -> int:
@@ -79,7 +154,15 @@ def _overall_from_sentences(sentences: list[dict], fallback: float = 0.0) -> flo
 
 
 class ClassifierDetector(DetectorEngine):
-    name = "DeBERTa AI detector"
+    """Sentence-level AI detector using a local sequence classifier.
+
+    Scores each sentence separately (batched) so long documents get varied,
+    per-sentence probabilities and the sensitivity slider can change which
+    sentences are underlined. Applies optional Platt calibration from
+    ``config/detector_calibration.json`` (or ``data/detector_calibration.json``).
+    """
+
+    name = "AI text detector"
 
     def __init__(self) -> None:
         self._model = None
@@ -87,7 +170,39 @@ class ClassifierDetector(DetectorEngine):
         self._device = "cpu"
         self._ai_idx = 1
         self._labels: dict = {}
+        self._num_labels = 2
+        self._is_tropa = False
+        self._calibration: dict | None = None
+        self._model_repo = ""
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ load
+    def _build_tropa_class(self):
+        import torch.nn as nn
+        from transformers import AutoConfig, AutoModel, PreTrainedModel
+
+        class AIDetectionModel(PreTrainedModel):
+            config_class = AutoConfig
+            _tied_weights_keys: list[str] = []
+
+            def __init__(self, config):
+                super().__init__(config)
+                self.model = AutoModel.from_config(config)
+                n = getattr(config, "detector_num_labels", 1)
+                self.classifier = nn.Linear(config.hidden_size, n)
+                self.init_weights()
+
+            def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, **kwargs):
+                outputs = self.model(
+                    input_ids=input_ids, attention_mask=attention_mask,
+                    token_type_ids=token_type_ids,
+                )
+                hidden = outputs.last_hidden_state
+                mask = attention_mask.unsqueeze(-1).float()
+                pooled = (hidden * mask).sum(1) / mask.sum(1).clamp(min=1e-9)
+                return self.classifier(pooled)
+
+        return AIDetectionModel
 
     def _load(self):
         with self._lock:
@@ -101,83 +216,140 @@ class ClassifierDetector(DetectorEngine):
                     "transformers is not installed.",
                     "Install the neural runtime with ./run.sh --download-models",
                 ) from exc
+            spec = manager.get_spec("detector")
+            self._model_repo = spec.repo
             path = snapshot_path("detector")
             self._tokenizer = AutoTokenizer.from_pretrained(str(path), use_fast=True)
-            self._model = AutoModelForSequenceClassification.from_pretrained(
-                str(path), low_cpu_mem_usage=True
-            )
-            from .neural_common import gpu_mode
-
-            gpu = 1 if (gpu_mode() == "dedicated" and torch.cuda.device_count() >= 2) else 0
-            self._device = pick_device(gpu)
+            # CPU unless CUDA is available: sentence batch scoring is fast and
+            # DeBERTa attention masks have been unstable on MPS.
+            self._device = pick_device(0) if torch.cuda.is_available() else "cpu"
             dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-            self._model.to(self._device, dtype=dtype).eval()
+
+            self._is_tropa = "tropa-mini" in spec.repo.lower()
+            if self._is_tropa:
+                model_cls = self._build_tropa_class()
+                self._model = model_cls.from_pretrained(str(path), dtype=dtype, low_cpu_mem_usage=True)
+            else:
+                self._model = AutoModelForSequenceClassification.from_pretrained(
+                    str(path), low_cpu_mem_usage=True, dtype=dtype
+                )
+            self._model.to(self._device).eval()
+
             id2label = dict(getattr(self._model.config, "id2label", {}) or {})
             self._labels = {str(k): str(v) for k, v in id2label.items()}
+            self._num_labels = len(self._labels) or 2
             self._ai_idx = _ai_label_index({int(k): v for k, v in id2label.items()})
-            self.name = f"DeBERTa detector ({self._labels.get(str(self._ai_idx), self._ai_idx)})"
+            self._calibration = load_calibration()
+            arch = self._labels.get(str(self._ai_idx), self._ai_idx)
+            self.name = f"Detector ({spec.repo.split('/')[-1]}: {arch})"
+
+    # ----------------------------------------------------------------- scores
+    def _predict_batch(self, texts: list[str]) -> list[dict]:
+        """Return per-text raw AI probability and full class probabilities."""
+        torch = require_torch()
+        self._load()
+        results: list[dict] = []
+        for start in range(0, len(texts), 8):
+            batch = texts[start:start + 8]
+            enc = self._tokenizer(
+                batch, return_tensors="pt", padding=True, truncation=True, max_length=512,
+            )
+            enc = {k: v.to(self._device) for k, v in enc.items()}
+            with torch.inference_mode():
+                output = self._model(**enc)
+                logits = output.logits if hasattr(output, "logits") else output
+                probs = torch.softmax(logits.float(), dim=-1).cpu()
+            for row in probs:
+                if self._num_labels >= 4 and self._is_tropa:
+                    # classes: human, ai, ai_edited, humanized
+                    human = float(row[0])
+                    ai = max(0.0, 1.0 - human)
+                else:
+                    ai = float(row[self._ai_idx])
+                results.append({
+                    "ai": max(0.0, min(1.0, ai)),
+                    "probs": [round(float(x), 4) for x in row.tolist()],
+                })
+        return results
+
+    def _contextual_raw_scores(self, text: str) -> list[dict]:
+        """Score each sentence in its own neighbourhood (prev + current + next).
+
+        Single isolated sentences lose the context the detector needs; whole
+        documents score well but give one probability for every sentence.
+        A 3-sentence window keeps document-level accuracy and per-sentence
+        variation. Window text is capped at ~1000 chars and 512 tokens.
+        """
+        bounds = split_sentences(text)
+        sentence_rows = [(s, e, text[s:e].strip()) for s, e in bounds if text[s:e].strip()]
+        if not sentence_rows:
+            return []
+        windows: list[str] = []
+        for index in range(len(sentence_rows)):
+            first = max(0, index - 1)
+            last = min(len(sentence_rows) - 1, index + 1)
+            start = sentence_rows[first][0]
+            end = sentence_rows[last][1]
+            window_text = text[start:end].strip()
+            # Keep within the model's 512-token window (roughly 4 chars/token).
+            if len(window_text) > 1800:
+                window_text = window_text[:1800]
+            windows.append(window_text)
+        predictions = self._predict_batch(windows)
+        out: list[dict] = []
+        for (s, e, raw), pred in zip(sentence_rows, predictions, strict=False):
+            out.append({
+                "start": s, "end": e, "text": raw,
+                "raw": pred["ai"], "probs": pred["probs"],
+            })
+        return out
 
     def detect(self, text: str, sensitivity: float = 0.5) -> Detection:
+        require_torch()
         self._load()
-        torch = require_torch()
         started = time.perf_counter()
-        window = int(settings_store.get_value("detection.window_tokens", 512))
-        stride = int(settings_store.get_value("detection.stride", 128))
-        enc = self._tokenizer(
-            text,
-            return_tensors="pt",
-            truncation=True,
-            max_length=window,
-            stride=stride,
-            return_overflowing_tokens=True,
-            return_offsets_mapping=True,
-            padding="max_length",
-        )
-        offsets = enc.pop("offset_mapping").tolist()
-        enc.pop("overflow_to_sample_mapping", None)
-        char_scores = [0.0] * len(text)
-        window_scores: list[float] = []
-        with torch.inference_mode():
-            for i in range(0, enc["input_ids"].shape[0], 4):
-                batch = {
-                    k: v[i: i + 4].to(self._device) for k, v in enc.items()
-                }
-                logits = self._model(**batch).logits.float()
-                probs = torch.softmax(logits, dim=-1)
-                ai_probs = probs[:, self._ai_idx].tolist()
-                for row, ai_prob in zip(offsets[i: i + 4], ai_probs, strict=False):
-                    window_scores.append(float(ai_prob))
-                    for (s, e) in row:
-                        if e > s:
-                            for pos in range(int(s), min(int(e), len(text))):
-                                if ai_prob > char_scores[pos]:
-                                    char_scores[pos] = float(ai_prob)
+        raw_rows = self._contextual_raw_scores(text)
+        base_sentences: list[dict] = []
         sentences: list[dict] = []
-        for s, e in split_sentences(text):
-            raw = text[s:e].strip()
-            if not raw:
-                continue
-            vals = [char_scores[p] for p in range(s, e) if char_scores[p] > 0]
-            score = sum(vals) / len(vals) if vals else (
-                sum(window_scores) / len(window_scores) if window_scores else 0.0
-            )
-            sentences.append({"start": s, "end": e, "score": round(score, 4), "text": raw})
-        threshold = max(0.05, min(0.95, 0.55 - (sensitivity - 0.5) * 0.3))
-        overall = _overall_from_sentences(
-            sentences, fallback=sum(window_scores) / len(window_scores) if window_scores else 0.0
-        )
+        for row in raw_rows:
+            base = apply_calibration(row["raw"], self._calibration)
+            base_sentences.append({**row, "score": round(base, 4)})
+            sentences.append({
+                "start": row["start"], "end": row["end"],
+                "base_score": round(base, 4),
+                "score": round(apply_sensitivity(base, sensitivity), 4),
+                "raw_score": round(row["raw"], 4), "text": row["text"],
+                "probs": row["probs"],
+            })
+        raw_overall = _overall_from_sentences(
+            [{**row, "score": row["raw_score"]} for row in sentences]
+        ) if sentences else 0.0
+        base_overall = _overall_from_sentences(base_sentences) if base_sentences else 0.0
+        overall = _overall_from_sentences(sentences)
+        threshold = span_threshold(sensitivity)
         return Detection(
             overall=round(overall, 4),
             spans=_merge_spans(sentences, threshold),
             sentences=sentences,
             stats={
-                "windows": len(window_scores),
-                "tokens": int(enc["input_ids"].numel() / max(1, enc["input_ids"].shape[0]) * len(window_scores)),
-                "span_threshold": round(threshold, 3),
+                "sensitivity": round(float(sensitivity), 3),
+                "sensitivity_shift": round(sensitivity_shift(sensitivity), 4),
+                "span_threshold": round(threshold, 4),
+                "base_overall": round(base_overall, 4),
+                "threshold_curve": {
+                    "0.0": span_threshold(0.0),
+                    "0.25": span_threshold(0.25),
+                    "0.5": span_threshold(0.5),
+                    "0.75": span_threshold(0.75),
+                    "1.0": span_threshold(1.0),
+                },
+                "raw_overall": round(raw_overall, 4),
+                "calibration": self._calibration,
+                "model": self._model_repo,
+                "loader": "tropa-mini" if self._is_tropa else "sequence-classifier",
                 "labels": self._labels,
                 "ai_label_index": self._ai_idx,
-                "window_tokens": window,
-                "stride": stride,
+                "sentences_scored": len(sentences),
             },
             engine=self.name,
             elapsed_ms=int((time.perf_counter() - started) * 1000),

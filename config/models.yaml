@@ -24,6 +24,26 @@ humanizer:
     author's text-completion prompt and sampling, NOT a generic chat prompt.
     The author reports possible fact and formatting changes; always review.
 
+open4b-humanizer:
+  id: gohumanize/gohumanize-open-humanizer
+  file: gguf/gohumanize-open-humanizer-Q4_K_M.gguf
+  name: Open Humanizer 4B (Q4_K_M, local Metal)
+  role: selective-humanization
+  backend: llama-cpp
+  params_b: 4.0
+  quantization: Q4_K_M
+  size_gb: 2.5
+  download_gb: 2.5
+  license: Apache-2.0
+  context: 4096
+  notes: >
+    gohumanize/gohumanize-open-humanizer Qwen3-4B fine-tune, 2.5 GB Q4_K_M.
+    Default Mac humanizer: llama.cpp on Apple Metal, best-of-3 style prompts
+    ranked by the local calibrated detector with a numbers/URLs/quotes guard.
+    Trained prompt asks for varied sentence length, concrete wording and no
+    filler transitions. The model card reports it is not evaluated against
+    AI detectors; measure outputs yourself and review facts.
+
 paraphraser:
   id: mistralai/Mistral-Nemo-Instruct-2407
   role: paraphrasing
@@ -69,26 +89,37 @@ bart-humanizer:
     BERTScore, ROUGE-L, and chrF++. Not optimized for detector bypass.
 
 t5-humanizer:
-  id: danibor/flan-t5-base-humanizer
-  name: Flan-T5-base Humanizer (250M)
+  id: textsightai/humanizer-t5-small
+  name: T5-small Humanizer (60M)
   role: selective-humanization
   backend: seq2seq
-  params_b: 0.25
-  size_gb: 0.99
-  download_gb: 0.99
+  params_b: 0.06
+  size_gb: 0.24
+  download_gb: 0.24
   license: Apache-2.0
   max_length: 512
   prompt_prefix: "humanize: "
   notes: >
-    Fine-tuned Flan-T5-base. Undocumented training data. Lower quality
-    than BART-large but faster and Apache-2.0 licensed. Same task prefix.
+    textsightai/humanizer-t5-small — 60M T5, 242 MB safetensors. User-tested:
+    changes text ("Furthermore"->"In addition") but can hallucinate and truncate.
+    No README in repo; task prefix inferred from T5 conventions. This is the
+    base for the LoRA fine-tune (see scripts/finetune_t5_humanizer.py).
 
 detector:
-  # Fast, calibrated token/sentence classifier. Produces the underlined spans.
-  id: desklib/ai-text-detector-v1.01
+  # Local sequence classifier. Default: MayZhou/e5-small-lora-ai-generated-detector
+  # (120 MB, MIT, e5-small LoRA fine-tuned on RAID). Evaluated on 480 RAID docs:
+  # AUROC 0.9756 after Platt calibration (config/detector_calibration.json).
+  # It scores each sentence in a 3-sentence context window; sensitivity controls
+  # the underline threshold. Step up to tropa-mini (DeBERTa-v3-large, ~1.7 GB)
+  # or desklib/ai-text-detector-v1.01 if you have more GPU memory.
+  # Override with HUMANFORGE_DETECTOR_MODEL.
+  id: MayZhou/e5-small-lora-ai-generated-detector
   role: discriminator
   backend: classifier          # classifier | llm
-  architecture: DeBERTa-v3
+  architecture: e5-small
+  params_b: 0.118
+  size_mb: 120
+  license: MIT
   size_gb: 0.9
   max_tokens: 512
   stride: 128

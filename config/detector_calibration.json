@@ -1,0 +1,27 @@
+{
+  "method": "platt",
+  "a": 2.153242,
+  "b": -3.128146,
+  "model": "MayZhou/e5-small-lora-ai-generated-detector",
+  "source": "liamdugan/raid train split sample via datasets-server (240 human + 240 AI documents, abstracts/books/news)",
+  "documents": 480,
+  "sentence_samples": 2207,
+  "sentence_auroc_raw": 0.9756,
+  "sentence_auroc_calibrated": 0.9756,
+  "document_auroc_calibrated": 0.9756,
+  "calibrated_thresholds": {
+    "0.40": {"tpr": 0.912, "fpr": 0.1},
+    "0.65": {"tpr": 0.912, "fpr": 0.06},
+    "0.70": {"tpr": 0.912, "fpr": 0.05},
+    "0.80": {"tpr": 0.904, "fpr": 0.029},
+    "0.85": {"tpr": 0.896, "fpr": 0.013},
+    "0.90": {"tpr": 0.833, "fpr": 0.004}
+  },
+  "sensitivity": {
+    "logit_shift_slope": 4.0,
+    "formula": "logit_adjusted = logit(sigmoid(a*logit(raw)+b)) + 4.0*(sensitivity-0.5)",
+    "span_threshold": "0.90 - 0.50*sensitivity",
+    "reference": 0.5
+  },
+  "note": "Platt scaling in logit space: sigmoid(a*logit(raw_ai) + b), fitted on whole RAID documents. The sensitivity slider shifts every probability by up to +/-2.0 logits (so the displayed percentage changes live) and maps to the underline threshold 0.90 - 0.50*sensitivity. Source matching is against a public RAID sample, not the user's own writing; formal human writing is the main false-positive group."
+}

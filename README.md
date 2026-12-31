@@ -79,6 +79,64 @@ Its native instruction permits restructuring, so minimal edits are **not
 guaranteed**. Names, numbers, meaning and formatting still need review. The
 author's reported detector results are not guarantees or our own benchmarks.
 
+### Local Mac default: Open Humanizer 4B (Q4_K_M)
+
+On an 8 GB Apple-silicon Mac the 12B CUDA model does not fit. `auto` therefore
+prefers **Open Humanizer 4B** when its GGUF is downloaded:
+
+| Item | Value |
+|---|---|
+| Repository | `gohumanize/gohumanize-open-humanizer` |
+| File | `gguf/gohumanize-open-humanizer-Q4_K_M.gguf` (2.5 GB) |
+| Base | Qwen3-4B full fine-tune (Apache-2.0) |
+| Runtime | `llama-server` (llama.cpp) with Apple Metal, private port 8091 |
+| Engine | `app/engines/open4b.py` — best-of-4 style prompts + local-detector ranking |
+
+- The engine starts `third_party/llama.cpp/build/bin/llama-server` lazily (see
+  `scripts/install_llama_cpp_macos.sh`), rewrites each section with several
+  prompts, rejects drafts that change numbers/URLs/quotations, come back
+  nearly identical, or stop mid-sentence, and returns the draft with the lowest
+  local detector score.
+- The completion response reports the local detector score before and after
+  (sensitivity 0.50). That score is a ranking signal from the local e5-small
+  model, **not** a promise about GPTZero, Turnitin or any other detector.
+- `HUMANFORGE_OPEN4B_GGUF`, `HUMANFORGE_OPEN4B_PORT` (default `8091`) and
+  `HUMANFORGE_OPEN4B_CANDIDATES` (default `4`; 2 for documents over three
+  sections) override the defaults.
+- Missing model or missing `llama-server` raises a clear 503. There is no
+  heuristic fallback in `auto`/`real` mode.
+- **Measured on this Mac (M3, 8 GB), local e5-small detector at sensitivity
+  0.50:** on 61–214-word AI-style passages the source scored 0.92–0.94; the
+  best 4B draft per run scored **0.85–0.91** (typical 0.88–0.91). Ten prompt
+  variants on one passage ranged 0.83–0.93. Numbers and named entities were
+  preserved in our checks and no output was cut off, but the score is still
+  "Likely AI-generated" at the default sensitivity. Dragging sensitivity to 0
+  moves e.g. 0.91 to ~0.59. This model is **not** a proven detector bypass; no
+  humanizer can honestly promise "undetectable on all detectors".
+- BART-large and T5-small remain selectable for comparison, but they are small
+  style-transfer models; measured on the bundled local detector their outputs
+  stayed around 93% AI, so they are not the default.
+- Earlier T5 LoRA smoke training (`scripts/finetune_t5_humanizer.py`) peaked at
+  408 MB RSS and skipped 2/128 over-length pairs rather than truncating. It is
+  a pipeline check only; a full training run is not needed for the 4B default.
+
+### AI detector and sensitivity
+
+The default classifier is `MayZhou/e5-small-lora-ai-generated-detector` with
+Platt calibration fitted on 480 RAID documents (AUROC 0.9756). It scores each
+sentence inside a three-sentence context window. Sensitivity now shifts the
+decision point itself as well as the underline threshold:
+
+- the slider applies a logit offset of `4.0 × (sensitivity − 0.5)` to every
+  score (`±2.0` at the ends), so the overall AI percentage moves live without
+  re-running inference: a 94% calibrated result reads 68% at 0, 94% at 0.5 and
+  99% at 1;
+- the underline threshold stays `0.90 − 0.50 × sensitivity` (0.65 at 0.5);
+- 0.5 is the calibrated reference. On RAID, human formal writing (news,
+  abstracts) is the main false-positive group — all open detectors tested
+  (`e5-small`, `tropa-mini`, `desklib`) scored human press releases as AI-like.
+  Treat the score as evidence, not proof, and use sensitivity + review.
+
 ## Separate writing tools
 
 - **Paraphraser:** substantial restructuring, with Standard, Fluency, Formal,

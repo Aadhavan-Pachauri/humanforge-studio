@@ -158,21 +158,40 @@ def structural_integrity(source: str, output: str) -> str:
     return output
 
 
-def postprocess(source: str, output: str) -> tuple[str, list[str]]:
+def postprocess(
+    source: str,
+    output: str,
+    *,
+    preserve_entities: bool = True,
+    keep_structure: bool = True,
+) -> tuple[str, list[str]]:
     """Full post-processing pipeline. Returns (processed_output, warnings)."""
     if not output.strip():
         return source, ["Model returned empty output; source text preserved."]
 
-    # 1. Structural integrity
-    output = structural_integrity(source, output)
+    # 1. Structural integrity (only when the user wants structure kept)
+    if keep_structure:
+        output = structural_integrity(source, output)
 
     # 2. Grammar repair
     output = grammar_repair(output, source)
 
-    # 3. Entity guard
-    output, warnings = entity_guard(source, output)
+    # 3. Entity guard (protect names, numbers, URLs, quotations)
+    warnings: list[str] = []
+    if preserve_entities:
+        output, warnings = entity_guard(source, output)
 
-    # 4. Safety: if output is drastically shorter, preserve source
+    # 4. Added-number check: new numbers not present in the source are a
+    # hallucination signal and always get a warning.
+    source_numbers = set(_NUM.findall(source))
+    added_numbers = [n for n in dict.fromkeys(_NUM.findall(output)) if n not in source_numbers]
+    if added_numbers:
+        warnings.append(
+            f"New number(s) not in the source: {', '.join(added_numbers[:8])}. "
+            "Check for invented details."
+        )
+
+    # 5. Safety: if output is drastically shorter, preserve source
     src_words = len(source.split())
     out_words = len(output.split())
     if src_words > 20 and out_words < src_words * 0.3:

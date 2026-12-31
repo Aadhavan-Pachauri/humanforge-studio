@@ -58,13 +58,44 @@ _ENGINES: dict = {}
 _ENGINES_LOCK = threading.Lock()
 
 
+def _seq2seq_available(key: str) -> bool:
+    spec = manager.get_spec(key)
+    return manager.downloaded_path(spec) is not None
+
+
 def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
+    import os
+
+    from app.engines.open4b import find_gguf
+
     with _ENGINES_LOCK:
+        mode = registry.engine_mode()
         backend = str(settings_store.get_value("detection.backend", "classifier"))
         spec = manager.get_spec("humanizer")
-        key = f"{registry.engine_mode()}:{backend}:{model}:{spec.repo}:{spec.spec.get('file')}"
+        external_url = os.environ.get("HUMANFORGE_HUMANIZER_URL", "").strip()
+        open4b_ready = mode != "mock" and find_gguf() is not None
+        key = (
+            f"{mode}:{backend}:{model}:{spec.repo}:{spec.spec.get('file')}:"
+            f"{open4b_ready}:{bool(external_url)}"
+        )
         if key not in _ENGINES:
-            if model == "12b":
+            if model == "configured" and not external_url:
+                raise ModelNotReady("No custom humanizer endpoint is configured.", "Set HUMANFORGE_HUMANIZER_URL in .env.")
+            if model == "bonsai":
+                raise ModelNotReady("Bonsai is a general writing model, not your specialised humanizer.", "Select the specialised checkpoint or configure your own endpoint.")
+            if model == "open4b" and not open4b_ready:
+                raise ModelNotReady(
+                    "Open Humanizer 4B (Q4_K_M, 2.5 GB) is not downloaded.",
+                    "Download gohumanize/gohumanize-open-humanizer gguf/gohumanize-open-humanizer-Q4_K_M.gguf into data/models, or set HUMANFORGE_OPEN4B_GGUF.",
+                )
+            if mode == "mock":
+                humanizer, detector, _default_g = registry.build_engines()
+            elif model in ("auto", "open4b") and open4b_ready:
+                from app.engines.open4b import get_open4b_engine
+
+                humanizer = get_open4b_engine()
+                _default_h, detector, _default_g = registry.build_engines()
+            elif model == "12b":
                 from app.engines.selective import SelectiveHumanizer
 
                 humanizer = SelectiveHumanizer()
@@ -76,13 +107,19 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                 humanizer = Seq2SeqHumanizer(seq2seq_key)
                 _default_h, detector, _default_g = registry.build_engines()
             elif model == "configured":
-                import os
-
-                if not os.environ.get("HUMANFORGE_HUMANIZER_URL"):
-                    raise ModelNotReady("No custom humanizer endpoint is configured.", "Set HUMANFORGE_HUMANIZER_URL in .env.")
                 humanizer, detector, _default_g = registry.build_engines()
-            elif model == "bonsai":
-                raise ModelNotReady("Bonsai is a general writing model, not your specialised humanizer.", "Select the specialised checkpoint or configure your own endpoint.")
+            elif model == "auto" and external_url:
+                humanizer, detector, _default_g = registry.build_engines()
+            elif not manager.downloaded_path(spec) and _seq2seq_available("bart-humanizer"):
+                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+                humanizer = Seq2SeqHumanizer("bart-humanizer")
+                _default_h, detector, _default_g = registry.build_engines()
+            elif not manager.downloaded_path(spec) and _seq2seq_available("t5-humanizer"):
+                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+                humanizer = Seq2SeqHumanizer("t5-humanizer")
+                _default_h, detector, _default_g = registry.build_engines()
             else:
                 humanizer, detector, _default_g = registry.build_engines()
             _ENGINES[key] = (GanOrchestrator(humanizer, detector), humanizer, detector)
@@ -117,7 +154,14 @@ def _startup() -> None:
 @app.on_event("shutdown")
 def _shutdown() -> None:
     from app.models.runtime import pool
+
     pool.shutdown()
+    try:
+        from app.engines.open4b import stop_open4b_server
+
+        stop_open4b_server()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.get("/api/health")
@@ -326,13 +370,30 @@ def humanize(req: HumanizeRequest) -> dict:
 
         # Post-processing pipeline: grammar repair + entity guard + structural check
         from app.core.postprocess import postprocess
-        output, warnings = postprocess(req.text, raw_output)
+        output, warnings = postprocess(
+            req.text, raw_output,
+            preserve_entities=req.options.preserve_entities,
+            keep_structure=req.options.keep_structure,
+        )
+        warnings = list(getattr(humanizer, "last_warnings", []) or []) + warnings
 
         changed = 1 - difflib.SequenceMatcher(None, req.text.split(), output.split(), autojunk=False).ratio()
+        selection = getattr(humanizer, "last_selection", None) or {}
+        note = "Humanizer output for review. Post-processed for grammar and entity preservation."
+        before_score = selection.get("detector_before")
+        after_score = selection.get("detector_after")
+        if before_score is not None and after_score is not None:
+            note = (
+                f"Local detector (sensitivity 0.50): {before_score:.0%} → {after_score:.0%} AI. "
+                "The 4B engine generated several drafts and ranked them by this local score with a "
+                "numbers/URLs/quotes guard. This is not a guarantee about external detectors — "
+                "check the result in the Detector tab and review facts."
+            )
         result = {"input": req.text, "output": output, "engine": getattr(humanizer, "used_engine", humanizer.name),
                   "changed_fraction": round(changed, 4), "elapsed_ms": int((time.perf_counter()-started)*1000),
                   "before": None, "after": None,
-                  "note": "Humanizer output for review. Post-processed for grammar and entity preservation.",
+                  "detector_before": before_score, "detector_after": after_score,
+                  "note": note,
                   "raw_output": raw_output if raw_output != output else None}
         result["warnings"] = warnings
         _maybe_save("humanize", req.text, output, {"engine": result["engine"]}, req.save)

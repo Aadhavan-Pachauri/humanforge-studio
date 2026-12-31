@@ -17,13 +17,21 @@
           <div class="writing-modes" role="tablist" aria-label="${humanizer ? 'Humanizer' : 'Paraphrasing modes'}">
             ${humanizer ? '<button class="active" role="tab" aria-selected="true" type="button">Humanize</button>' : modes.map(m=>`<button type="button" role="tab" data-mode="${m}" aria-selected="${m===draft.mode}" class="${m===draft.mode?'active':''}">${labels[m]}</button>`).join('')}
           </div>
-          <div class="writing-options">${humanizer ? `<select id="weModel" data-tip-title="Humanizer model" data-tip="12B = specialised detector-bypass model (3.9 GB, Kaggle GPU). BART = 406M encoder-decoder (1.6 GB, runs on Mac, best for style transfer). T5 = 250M encoder-decoder (1 GB, fastest, Apache-2.0)."><option value="auto">Auto (best available)</option><option value="12b">12B Humanizer (IQ2_XS QAT)</option><option value="bart">BART-large (406M)</option><option value="t5">Flan-T5-base (250M)</option><option value="configured">My endpoint</option></select>` : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
+          <div class="writing-options">${humanizer ? `<select id="weModel" data-tip-title="Humanizer model" data-tip="Auto uses Open Humanizer 4B when downloaded (best local quality; best-of-3 candidates ranked by the local detector), then a configured endpoint, then the 12B (GPU), then BART/T5. BART and T5 are small style-transfer models and usually still score as AI."><option value="auto">Auto (best available)</option><option value="open4b">Open Humanizer 4B (2.5 GB, local Metal)</option><option value="12b">12B Humanizer (IQ2_XS QAT, 3.9 GB, GPU)</option><option value="bart">BART-large (406M, style transfer)</option><option value="t5">T5-small (60M, fine-tuned)</option><option value="configured">My endpoint</option></select>` : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
         </div>
+        ${humanizer ? `<div class="mode-custom" id="weOptions" aria-label="Humanizer options">
+          <label class="small" data-tip-title="Voice" data-tip="Voice for models that accept editing instructions. The trained T5/BART checkpoints use their own fixed prompt format.">Voice <select id="weTone"><option value="natural">Natural</option><option value="casual">Casual</option><option value="professional">Professional</option><option value="academic">Academic</option></select></label>
+          <label class="small" data-tip-title="Edit strength" data-tip="Controls rewrite length budget and beam search depth. Higher values allow a fuller rewrite; lower values keep output closer to the original length.">Edit strength <input id="weStrength" type="range" min="10" max="100" step="5" value="60"> <span id="weStrengthVal">60</span></label>
+          <label class="small" data-tip-title="Temperature" data-tip="Sampling temperature for the Open Humanizer 4B (samples between 0.90 and 1.10 for variety); for BART/T5, 0 uses deterministic beam search and above 0.1 uses sampling.">Temperature <input id="weTemperature" type="range" min="0" max="1.5" step="0.05" value="0.9"> <span id="weTemperatureVal">0.90</span></label>
+          <label class="small" data-tip-title="Max new tokens" data-tip="Maximum generated tokens per section. 0 = automatic based on text length. Larger documents are split into sections automatically.">Max tokens <input id="weMaxTokens" type="number" min="0" max="2048" value="0" style="width:72px"></label>
+          <label class="small" data-tip-title="Protect names &amp; numbers" data-tip="Verifies that numbers, URLs and quotations from your text survive. If a rewrite changes them, it retries deterministically and otherwise keeps the original section."><input id="wePreserve" type="checkbox" checked> Protect names &amp; numbers</label>
+          <label class="small" data-tip-title="Keep headings &amp; lists" data-tip="Restores markdown headings and list markers that the rewrite may have dropped."><input id="weStructure" type="checkbox" checked> Keep headings &amp; lists</label>
+        </div>` : ''}
         ${!humanizer ? `<div class="mode-custom" id="weCustom" ${draft.mode==='custom'?'':'hidden'}><label for="weInstruction">Your mode</label><input id="weInstruction" maxlength="500" placeholder="For example: clear, friendly language for a project update…"></div>` : ''}
         <div class="writing-body">
           <div class="writing-column">
             <label class="sr-only" for="weInput">Original text</label>
-            <textarea id="weInput" spellcheck="true" placeholder="${humanizer ? 'Paste your draft to humanize it with the specialised 12B model.' : 'To rewrite text, enter or paste it here and press Paraphrase.'}" aria-describedby="weStatus">${esc(draft.input)}</textarea>
+            <textarea id="weInput" spellcheck="true" placeholder="${humanizer ? 'Paste your draft to humanize it with the specialised model.' : 'To rewrite text, enter or paste it here and press Paraphrase.'}" aria-describedby="weStatus">${esc(draft.input)}</textarea>
             <div class="writing-sample-actions" id="weEmptyActions" ${draft.input?'hidden':''}><button class="btn btn-ghost btn-sm" type="button" id="wePaste">Paste</button><button class="btn btn-ghost btn-sm" type="button" id="weSample">Try sample text</button></div>
             <div class="writing-bottom"><span id="weInputCount">0 words</span><span class="spacer"></span><button class="btn btn-primary primary-action" type="button" id="weRun">${action}</button></div>
           </div>
@@ -39,7 +47,7 @@
             <a href="#/models">${icon('cpu')}Models</a>
           </aside>
         </div>
-        <div class="writing-status" id="weStatus" role="status"><span>${humanizer ? 'Author-native completion format. Review factual details and formatting; this model can restructure text.' : 'Full-sentence rewriting, separate from the humanizer.'}</span><span id="weEngine">No inference yet</span></div>
+        <div class="writing-status" id="weStatus" role="status"><span>${humanizer ? 'Selective editing with a specialised model. Review names, numbers, quotations and formatting before use.' : 'Full-sentence rewriting, separate from the humanizer.'}</span><span id="weEngine">No inference yet</span></div>
         <div class="writing-toolbar" style="min-height:50px"><label class="btn btn-ghost btn-sm" for="weFile">Upload document</label><input id="weFile" type="file" accept=".pdf,.txt,.md" class="sr-only"><button class="btn btn-ghost btn-sm" id="weClear" type="button">Clear</button><button class="btn btn-ghost btn-sm" id="weSend" type="button">Check with AI Detector</button><a class="btn btn-ghost btn-sm" href="/editor">Design editor & PDF export</a></div>
         <div class="writing-popover" id="wePanel" hidden></div>
       </section>`;
@@ -61,6 +69,10 @@
       panel.innerHTML=`<p role="alert">${esc(error.message || error)}</p><a href="#/models" style="text-decoration:underline">Configure, download and load the required model</a>`;
       message('No result was substituted. Your original text is unchanged.');
     }
+      if(humanizer){
+        $('#weStrength',view).addEventListener('input',()=>$('#weStrengthVal',view).textContent=$('#weStrength',view).value);
+        $('#weTemperature',view).addEventListener('input',()=>$('#weTemperatureVal',view).textContent=Number($('#weTemperature',view).value).toFixed(2));
+      }
     input.oninput=()=>{draft.input=input.value;draft.document=null;counts();};
     out.oninput=()=>{draft.output=out.innerText;counts();};
     $('#wePaste',view).onclick=async()=>{try{setInput(await navigator.clipboard.readText());}catch{input.focus();HF.toast('Use your keyboard paste shortcut here.');}};
@@ -113,6 +125,7 @@
     run.onclick=async()=>{
       if(busy)return;
       const text=input.value.trim();if(!text){input.focus();return;}
+      const vals=HF.settings?.values || {};
       const custom=$('#weInstruction',view)?.value || '';
       if(!humanizer && draft.mode==='custom' && !custom.trim())return showError(new Error('Describe your custom mode first.'));
       busy=true;panel.hidden=true;HF.setLoading(run,true,'Working…');message('Queued on Kaggle. The browser does not run the model.');
@@ -122,7 +135,19 @@
         const selectedModel = humanizer ? ($('#weModel',view)?.value || 'auto') : 'auto';
         const job = isPdf
           ? await HF.api(`/api/document/${draft.document}/humanize-jobs`,{method:'POST',body:{model:selectedModel,options:{}}})
-          : await HF.api('/api/writing-jobs',{method:'POST',body:{kind,request:humanizer?{text,model:selectedModel,options:{}}:{text,mode:draft.mode,strength:Number($('#weStrength',view).value),custom_instruction:custom}}});
+          : await HF.api('/api/writing-jobs',{method:'POST',body:{kind,request:humanizer?{text,model:selectedModel,options:{
+              tone:$('#weTone',view).value,
+              strength:Number($('#weStrength',view).value),
+              temperature:Number($('#weTemperature',view).value),
+              max_new_tokens:Number($('#weMaxTokens',view).value||0),
+              preserve_entities:$('#wePreserve',view).checked,
+              keep_structure:$('#weStructure',view).checked,
+              top_p:Number(vals["generation.top_p"] ?? 0.92),
+              repetition_penalty:Number(vals["generation.repetition_penalty"] ?? 1.08),
+              readability:vals["generation.readability"] || "keep",
+              seed:Number(vals["generation.seed"] ?? 7),
+            }}:{text,mode:draft.mode,strength:Number($('#weStrength',view).value),custom_instruction:custom}}});
+
         const url=isPdf?`/api/document-jobs/${job.id}`:`/api/writing-jobs/${job.id}`;
         const poll=async()=>{
           if(!document.getElementById('weInput') || current!==generation) {busy=false;return;}
@@ -134,10 +159,9 @@
             if(isPdf){const document=await HF.api(`/api/document/${draft.document}`);result={output:document.pages.flatMap(p=>p.boxes.map(b=>b.text)).join('\n\n'),engine:'Specialised humanizer: PDF text-box job'};}
             lastResult=result;setOutput(result.output);
             if(result.warnings?.length)togglePanel(`<h3>Review required</h3>${result.warnings.map(w=>`<p role="alert">${esc(w)}</p>`).join('')}`);
-            if(result.note)message(result.note);
             draft.versions.push({mode:humanizer?'Humanize':labels[draft.mode],text:result.output});draft.versions=draft.versions.slice(-8);
             $('#weEngine',view).textContent=result.engine || 'Engine not reported';
-            message('Completed. Review names, numbers, quotations and formatting before use.');
+            message(result.note || 'Completed. Review names, numbers, quotations and formatting before use.');
             busy=false;HF.setLoading(run,false);
           } catch(error){showError(error);busy=false;HF.setLoading(run,false);}
         };

@@ -57,11 +57,8 @@ class LazyDetector(DetectorEngine):
         if self.mode == "mock":
             self.used_engine = self._mock.name
             return self._mock.detect(text, sensitivity)
-        try:
-            self.used_engine = self._real.name
-            return self._real.detect(text, sensitivity)
-        except ModelNotReady:
-            raise
+        self.used_engine = self._real.name
+        return self._real.detect(text, sensitivity)
 
 
 def engine_mode() -> str:
@@ -217,11 +214,14 @@ def translate_smart(text: str, source: str = "en", target: str = "es") -> dict:
 
 
 def model_readiness() -> dict:
+    from app.engines.open4b import find_gguf
+
     statuses = manager.model_status()
     by_key = {row["key"]: row for row in statuses}
     return {
         "mode": engine_mode(),
         "humanizer_downloaded": bool(by_key.get("humanizer", {}).get("downloaded")),
+        "open4b_downloaded": find_gguf() is not None,
         "custom_humanizer": bool(os.environ.get("HUMANFORGE_HUMANIZER_URL")),
         "detector_downloaded": bool(by_key.get("detector", {}).get("downloaded")),
         "detector_backend": by_key.get("detector", {}).get("backend"),
