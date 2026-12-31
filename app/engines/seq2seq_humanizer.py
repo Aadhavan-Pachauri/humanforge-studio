@@ -2,10 +2,11 @@
 
 These are seq2seq models fine-tuned on AI→Human pairs. BART-large comes from
 arXiv:2604.11687 ("Please Make it Sound like Human: Encoder-Decoder vs.
-Decoder-Only Transformers for AI-to-Human Text Style Transfer"). T5-small
-(textsightai/humanizer-t5-small, 60M) can be LoRA fine-tuned with
-scripts/finetune_t5_humanizer.py and is loaded from data/finetuned/t5-humanizer
-when present.
+Decoder-Only Transformers for AI-to-Human Text Style Transfer"). The lightweight
+T5 options are danibor/flan-t5-base-humanizer (250M), textsightai/humanizer-t5-base
+(250M) and textsightai/humanizer-t5-small (60M). Each option always loads its
+downloaded Hugging Face weights; a local LoRA checkpoint is never substituted
+silently. scripts/finetune_t5_humanizer.py is a separate training tool.
 
 Options honored:
 * strength        -> output length budget and beam count
@@ -24,16 +25,20 @@ from __future__ import annotations
 
 import re
 import threading
-from pathlib import Path
 
 from app.core.chunking import chunk_text
-from app.core.postprocess import entity_guard, structural_integrity
+from app.core.meaning import score_meaning
+from app.core.postprocess import (
+    added_attributions,
+    entity_guard,
+    grammar_repair,
+    structural_integrity,
+)
 from app.engines.base import HumanizerEngine, ModelNotReady, ProgressFn
 from app.models import manager
 from app.schemas import HumanizeOptions
 
 _DTYPE_NOTE = "Install torch and transformers: ./run.sh --download-models"
-_FINETUNED_DIR = Path("data/finetuned/t5-humanizer")
 
 
 def _load_seq2seq(key: str):
@@ -87,7 +92,11 @@ class Seq2SeqHumanizer(HumanizerEngine):
         self._prefix = self._spec.spec.get("prompt_prefix", "humanize: ")
         self._max_length = int(self._spec.spec.get("max_length", 1024))
         self.last_warnings: list[str] = []
-        self._finetuned_loaded = False
+        self.last_selection: dict = {}
+        self._last_truncated = False
+        self._detector = None
+        self._detector_failed = False
+        self._detector_lock = threading.Lock()
 
     def _ensure_loaded(self):
         with self._lock:
@@ -99,21 +108,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
                     raise ModelNotReady(
                         "torch/transformers not installed.", _DTYPE_NOTE
                     ) from exc
-                # Prefer a local fine-tuned T5 adapter/model when present.
-                if self._key == "t5-humanizer" and (_FINETUNED_DIR / "model.safetensors").exists():
-                    try:
-                        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-
-                        self._tokenizer = AutoTokenizer.from_pretrained(str(_FINETUNED_DIR))
-                        model = AutoModelForSeq2SeqLM.from_pretrained(str(_FINETUNED_DIR))
-                        model.eval()
-                        self._model = model
-                        self._finetuned_loaded = True
-                        self.name = self._spec.name + " (fine-tuned)"
-                        self.used_engine = self.name
-                        return self._model, self._tokenizer
-                    except Exception:
-                        self._finetuned_loaded = False
+                # Always load the model named by the selected registry entry
+                # (the downloaded HF snapshot). Never swap in another checkpoint.
                 self._model, self._tokenizer = _load_seq2seq(self._key)
             return self._model, self._tokenizer
 
@@ -129,7 +125,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
         inputs = {k: v.to(device) for k, v in inputs.items()}
 
         words = max(1, len(text.split()))
-        automatic_max = int(words * (1.8 + options.strength / 100 * 1.4)) + 24
+        automatic_max = int(words * (1.8 + options.strength / 100 * 1.4)) + 32
         max_new = options.max_new_tokens or min(512, max(64, automatic_max))
 
         temperature = max(0.0, min(1.5, float(options.temperature)))
@@ -153,6 +149,23 @@ class Seq2SeqHumanizer(HumanizerEngine):
 
         with torch.inference_mode():
             output_ids = model.generate(**inputs, **gen_kwargs)
+        used_max = int(gen_kwargs["max_new_tokens"])
+        hit_limit = int(output_ids.shape[1]) >= used_max
+        # A fresh sample that runs into the cap is likely cut off mid-sentence.
+        # Retry once deterministically with a larger cap (max 512 for these models).
+        if hit_limit and not greedy:
+            retry_kwargs = {
+                "max_new_tokens": min(512, used_max + max(64, used_max // 2)),
+                "no_repeat_ngram_size": 3,
+                "num_beams": 4,
+                "do_sample": False,
+                "early_stopping": True,
+            }
+            with torch.inference_mode():
+                output_ids = model.generate(**inputs, **retry_kwargs)
+            used_max = int(retry_kwargs["max_new_tokens"])
+            hit_limit = int(output_ids.shape[1]) >= used_max
+        self._last_truncated = hit_limit
         return tokenizer.decode(output_ids[0], skip_special_tokens=True).strip()
 
     @staticmethod
@@ -167,6 +180,152 @@ class Seq2SeqHumanizer(HumanizerEngine):
         output_numbers = set(re.findall(r"\b\d+(?:[.,]\d+)*(?:\s?%)?", output))
         return not (output_numbers - source_numbers)
 
+    # ------------------------------------------------------- candidate scoring
+    def _score_detector(self, text: str) -> float | None:
+        """Calibrated local detector probability at sensitivity 0.50 (or None)."""
+        if self._detector_failed:
+            return None
+        with self._detector_lock:
+            if self._detector is None:
+                try:
+                    from app.engines.detector import ClassifierDetector
+
+                    self._detector = ClassifierDetector()
+                except Exception:  # noqa: BLE001
+                    self._detector_failed = True
+                    return None
+            try:
+                return float(self._detector.detect(text, 0.5).overall)
+            except Exception:  # noqa: BLE001
+                return None
+
+    @staticmethod
+    def _ends_complete(source: str, text: str) -> bool:
+        src_end = source.rstrip()[-1:]
+        if src_end not in ".!?\"”')]":
+            return True
+        return text.rstrip()[-1:] in ".!?\"”')]:;…"
+
+    @staticmethod
+    def _trim_to_last_sentence(text: str) -> str:
+        """Drop a trailing incomplete clause after the last . ! ? boundary."""
+        ends = list(re.finditer(r"[.!?][\"”')]?(?=\s|$)", text))
+        if not ends:
+            return ""
+        return text[: ends[-1].end()].strip()
+
+    def _rewrite_chunk(
+        self, source: str, options: HumanizeOptions, progress: ProgressFn | None,
+        index: int, total: int,
+    ) -> tuple[str, dict]:
+        """Run one or more passes, keep the best fact-safe draft by detector score."""
+        passes = max(1, min(3, int(getattr(options, "passes", 1) or 1)))
+        source = source.strip()
+        words = max(1, len(source.split()))
+        source_score = self._score_detector(source)
+        info: dict = {
+            "index": index, "source_words": words, "passes": passes,
+            "source_detector": source_score, "generated": 0, "valid": 0,
+            "rejections": {},
+        }
+        pool: list[dict] = []
+        seen: set[str] = set()
+        current_input = source
+        for pass_index in range(passes):
+            if progress:
+                progress({
+                    "type": "phase", "phase": "humanizing",
+                    "message": f"Section {index + 1}/{total}: pass {pass_index + 1}/{passes} with {self.name}",
+                    "done": index, "total": total,
+                })
+            # Pass 0 generates a sampled and a deterministic draft from the
+            # source. Later passes rewrite the best draft so far (the "double
+            # run"), trying both a sampled and a deterministic variant.
+            same_mode = float(options.temperature) <= 0.1
+            if same_mode:
+                modes = (True,)
+            elif pass_index == 0:
+                modes = (False, True)
+            else:
+                modes = (True, False)
+            for greedy in modes:
+                candidate = self._generate(current_input, options, greedy=greedy)
+                info["generated"] += 1
+                text = candidate.strip()
+                key = text.lower()
+                if not text or key in seen or len(text.split()) < 3:
+                    continue
+                seen.add(key)
+                if self._last_truncated:
+                    info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
+                    continue
+                if not self._ends_complete(source, text):
+                    # Some checkpoints (e.g. textsightai/humanizer-t5-base) stop
+                    # mid-word even at EOS. Keep only the complete sentences
+                    # before that and let the fact/meaning guards judge them.
+                    trimmed = self._trim_to_last_sentence(text)
+                    if not trimmed:
+                        info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
+                        continue
+                    text = trimmed
+                if options.keep_structure:
+                    text = structural_integrity(source, text)
+                text = grammar_repair(text, source)
+                if options.preserve_entities and (
+                    not self._fact_safe(source, text) or added_attributions(source, text)
+                ):
+                    info["rejections"]["facts"] = info["rejections"].get("facts", 0) + 1
+                    continue
+                meaning = float(score_meaning(source, text).score)
+                if meaning < 0.50 or len(text.split()) < max(3, int(words * 0.35)):
+                    info["rejections"]["meaning"] = info["rejections"].get("meaning", 0) + 1
+                    continue
+                det = self._score_detector(text)
+                pool.append({
+                    "text": text, "detector": det, "meaning": round(meaning, 3),
+                    "pass": pass_index + 1, "greedy": greedy,
+                })
+            if not pool:
+                break
+            # Next pass rewrites the best draft by detector score (tie: meaning).
+            best_so_far = min(
+                pool,
+                key=lambda c: (
+                    1.0 if c["detector"] is None else c["detector"],
+                    -c["meaning"],
+                ),
+            )
+            current_input = best_so_far["text"]
+
+        if not pool:
+            reasons = info["rejections"]
+            if reasons.get("truncated"):
+                info["note"] = "truncated"
+            elif reasons.get("facts"):
+                info["note"] = "facts"
+            elif reasons.get("meaning"):
+                info["note"] = "meaning"
+            else:
+                info["note"] = "empty"
+            return source, info
+
+        info["valid"] = len(pool)
+        best = min(
+            pool,
+            key=lambda c: (
+                1.0 if c["detector"] is None else c["detector"],
+                -c["meaning"],
+            ),
+        )
+        info["chosen_detector"] = best["detector"]
+        info["chosen_pass"] = best["pass"]
+        info["chosen_meaning"] = best["meaning"]
+        info["candidates"] = [
+            {"detector": c["detector"], "pass": c["pass"], "greedy": c["greedy"], "meaning": c["meaning"]}
+            for c in pool
+        ]
+        return best["text"], info
+
     def humanize(
         self,
         text: str,
@@ -178,40 +337,78 @@ class Seq2SeqHumanizer(HumanizerEngine):
     ) -> str:
         """Rewrite text chunk by chunk, honoring options and guarding facts."""
         self.last_warnings = []
+        self.last_selection = {}
+        stripped = text.strip()
+        if not stripped:
+            return text
         # Leave room for the task prefix and special tokens; ~3 chars per token.
         max_chars = max(200, int((self._max_length - 24) * 3))
-        chunks = chunk_text(text, max_chars=max_chars)
+        chunks = chunk_text(stripped, max_chars=max_chars)
         if not chunks:
             return text
         parts: list[str] = []
+        details: list[dict] = []
         total = len(chunks)
+        passes = max(1, min(3, int(getattr(options, "passes", 1) or 1)))
         for i, chunk in enumerate(chunks):
-            if progress:
-                progress({
-                    "type": "phase", "phase": "humanizing",
-                    "message": f"Rewriting section {i + 1}/{total} with {self.name}",
-                    "done": i, "total": total,
-                })
-            candidate = self._generate(chunk.text, options)
-            if options.preserve_entities and not self._fact_safe(chunk.text, candidate):
-                # One deterministic retry; if still unsafe, keep the original
-                # chunk rather than introduce an invented number/quote.
-                retry = self._generate(chunk.text, options, greedy=True)
-                if self._fact_safe(chunk.text, retry):
-                    candidate = retry
-                else:
-                    self.last_warnings.append(
-                        "A section could not be rewritten without changing numbers, URLs or quotations; "
-                        "the original text was kept for that section."
-                    )
-                    candidate = chunk.text.strip()
-            if options.keep_structure:
-                candidate = structural_integrity(chunk.text, candidate)
-            if candidate and len(candidate.split()) >= 3:
-                parts.append(candidate)
+            leading = chunk.text[: len(chunk.text) - len(chunk.text.lstrip())]
+            trailing = chunk.text[len(chunk.text.rstrip()):]
+            candidate, info = self._rewrite_chunk(
+                chunk.text.strip(), options, progress, i, total,
+            )
+            details.append(info)
+            if info.get("note") == "truncated":
+                self.last_warnings.append(
+                    f"Section {i + 1}: every draft was cut off mid-sentence; the original wording was kept. Try raising Max tokens or lowering the text length."
+                )
+            elif info.get("note") == "facts":
+                self.last_warnings.append(
+                    f"Section {i + 1}: drafts changed numbers, URLs or quotations, so the original wording was kept."
+                )
+            elif info.get("note") == "meaning":
+                self.last_warnings.append(
+                    f"Section {i + 1}: drafts dropped or altered too much of the meaning, so the original wording was kept."
+                )
+            elif info.get("note") == "empty":
+                self.last_warnings.append(
+                    f"Section {i + 1}: the model returned no usable rewrite; the original wording was kept."
+                )
             else:
-                parts.append(chunk.text.strip())
+                parts.append(leading + candidate + trailing)
+                continue
+            parts.append(chunk.text)
+        self.last_selection = self._selection_summary(details, passes)
+        self.used_engine = self.name
         return "\n\n".join(parts)
+
+    def _selection_summary(self, details: list[dict], passes: int) -> dict:
+        before_vals = [d["source_detector"] for d in details if d.get("source_detector") is not None]
+        after_vals = [d["chosen_detector"] for d in details if d.get("chosen_detector") is not None]
+        summary: dict = {
+            "sections": details,
+            "method_note": (
+                f"{self.name}: {passes} pass{'es' if passes != 1 else ''} per section, "
+                "several drafts generated and the lowest-scoring fact-safe draft kept by this local detector."
+            ),
+        }
+        if before_vals and after_vals:
+            weights = [max(1, d["source_words"]) for d in details]
+            weighted_before = [
+                (d.get("source_detector") if d.get("source_detector") is not None else d.get("chosen_detector"))
+                for d in details
+            ]
+            weighted_after = [
+                (d.get("chosen_detector") if d.get("chosen_detector") is not None else d.get("source_detector"))
+                for d in details
+            ]
+            total_w = sum(weights)
+            summary["detector_before"] = round(
+                sum(v * w for v, w in zip(weighted_before, weights, strict=False)) / total_w, 4
+            )
+            summary["detector_after"] = round(
+                sum(v * w for v, w in zip(weighted_after, weights, strict=False)) / total_w, 4
+            )
+        return summary
 
     @property
     def info(self) -> dict:

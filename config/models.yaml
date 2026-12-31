@@ -88,9 +88,46 @@ bart-humanizer:
     From arXiv:2604.11687 — outperforms 17x larger Mistral-7B QLoRA on
     BERTScore, ROUGE-L, and chrF++. Not optimized for detector bypass.
 
+flan-t5-base-humanizer:
+  id: danibor/flan-t5-base-humanizer
+  name: T5-base Humanizer (flan-t5-base, HF)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  download_gb: 0.95
+  license: Apache-2.0
+  max_length: 512
+  prompt_prefix: ""
+  notes: >
+    Older T5-base humanizer downloaded from Hugging Face:
+    danibor/flan-t5-base-humanizer (google/flan-t5-base fine-tune, 250M,
+    945 MB safetensors). Runs on CPU with ~1.1 GB RAM. Prompt tests on the
+    cached weights showed the raw passage (no task prefix) gives the cleanest
+    output; outputs are light paraphrases, so review facts and scores.
+
+t5-base-humanizer:
+  id: textsightai/humanizer-t5-base
+  name: T5-base Humanizer (textsightai)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.89
+  download_gb: 0.89
+  license: Apache-2.0
+  max_length: 512
+  prompt_prefix: ""
+  notes: >
+    textsightai/humanizer-t5-base — 250M flan-T5-base fine-tune from the same
+    publisher as humanizer-t5-small (891 MB safetensors). Prompt tests on the
+    downloaded weights: raw passage is the least repetitive; outputs can
+    hallucinate ("studies have shown", "immune system"), so the engine's fact,
+    attribution and meaning guards reject unsafe drafts and keep the original
+    when nothing safe passes.
+
 t5-humanizer:
   id: textsightai/humanizer-t5-small
-  name: T5-small Humanizer (60M)
+  name: T5-small Humanizer (textsightai, 60M)
   role: selective-humanization
   backend: seq2seq
   params_b: 0.06
@@ -100,10 +137,10 @@ t5-humanizer:
   max_length: 512
   prompt_prefix: "humanize: "
   notes: >
-    textsightai/humanizer-t5-small — 60M T5, 242 MB safetensors. User-tested:
-    changes text ("Furthermore"->"In addition") but can hallucinate and truncate.
-    No README in repo; task prefix inferred from T5 conventions. This is the
-    base for the LoRA fine-tune (see scripts/finetune_t5_humanizer.py).
+    textsightai/humanizer-t5-small — 60M T5, 242 MB safetensors. Changes text
+    ("Furthermore"->"In addition") but can hallucinate and truncate. This
+    option always loads the downloaded HF weights (the LoRA fine-tune is a
+    separate script and is not silently substituted).
 
 detector:
   # Local sequence classifier. Default: MayZhou/e5-small-lora-ai-generated-detector

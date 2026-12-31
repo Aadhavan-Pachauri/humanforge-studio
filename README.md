@@ -53,11 +53,81 @@ change settings and use GPU time. A random tunnel URL is not authentication.
 Internal database/application secrets are retained privately on Kaggle.
 Existing HyCanvas accounts are not deleted; the new shared account is separate.
 
-## The humanizer model (verified)
+## The humanizer models
 
-The local app described in the brief is a strong match for
-[sgaofen/humanizer-local-model](https://github.com/sgaofen/humanizer-local-model).
-Its author's model is now the default:
+### Local Mac default: lightweight T5-base models
+
+On an 8 GB Apple-silicon Mac the 12B (CUDA) and 4B GGUF (~2.5–3 GB RAM) are too
+heavy to be the automatic choice. `auto` now prefers the downloaded lightweight
+T5 checkpoints:
+
+| UI option | Repository | Params | Local size | Notes |
+|---|---|---|---|---|
+| `auto` → T5-base (HF) | `danibor/flan-t5-base-humanizer` | 250M | ~0.95 GB | Older T5-base humanizer; loads the raw HF weights on CPU; default when present |
+| T5-base (textsightai) | `textsightai/humanizer-t5-base` | 250M | ~0.89 GB | Same flan-T5-base family; downloaded locally. Its drafts often ramble and stop mid-word, so the guard trims to the last complete sentence and rejects drafts below the meaning gate — it frequently returns the original with a warning |
+| T5-small | `textsightai/humanizer-t5-small` | 60M | ~0.24 GB | Smallest; can hallucinate and run on |
+| BART-large | `cive202/humanize-ai-text-bart-large` | 406M | ~1.6 GB | Opt-in; heavy on 8 GB; style transfer only |
+| Open Humanizer 4B | `gohumanize/gohumanize-open-humanizer` Q4_K_M | 4B | 2.5 GB | Opt-in; needs llama-server Metal + ~2.5–3 GB RAM |
+
+`auto` order: configured endpoint (`HUMANFORGE_HUMANIZER_URL`) →
+`flan-t5-base-humanizer` → `textsightai/humanizer-t5-base` →
+`textsightai/humanizer-t5-small` → 12B if downloaded → 4B if downloaded → BART →
+error. Each explicit UI option loads the downloaded Hugging Face weights for
+that exact repository; a local LoRA checkpoint is never silently substituted.
+
+**Double runs / multi-pass:** for T5 and BART, each section generates a sampled
+and a deterministic draft (two passes = up to four drafts), rejects drafts that
+are cut off mid-sentence, change numbers/URLs/quotes, add attribution phrases
+such as "studies have shown", or keep less than half of the source's meaning,
+and returns the draft with the lowest local detector score. `Passes` in the UI
+(1–3, default 2) repeats the model on its own best draft. Open Humanizer 4B
+ignores `passes` because it already drafts four candidates with different
+prompts.
+
+**Measured on this Mac (M3, 8 GB), local e5-small detector at sensitivity 0.50:**
+- `danibor/flan-t5-base-humanizer`, 2-pass double run:
+  - 45-word AI passage: 87.1% source → **57.4%** in one run, **71.0%** in the
+    next (sampling variance), with readable output.
+  - 61-word AI passage: 94.1% → 91.9% (the meaning gate rejected a worse
+    second-pass draft that scored 90.0%).
+  - 159-word AI passage: 94.5% → 89.1%, no truncation, one clean paragraph.
+  - Time 3–18 s per short request; Python RSS ~1.2–1.7 GB loaded; no 4B or
+    llama-server process is started.
+- `textsightai/humanizer-t5-base` and `humanizer-t5-small` frequently fail the
+  completeness/meaning gates; the original section is kept with a visible
+  warning rather than returning cut-off text. Options whose model is not
+  downloaded (12B) or endpoint not configured are disabled in the UI.
+- Earlier measurements: `textsightai/humanizer-t5-small` outputs ~93%; Open
+  Humanizer 4B outputs 85–91%; BART/tests around 93%. `auto` never loads the
+  4B on this machine unless the T5 models are missing.
+- External check: a public detector (ZeroGPT) returned **100% AI GPT** for a
+  4B output and **also 100%** for a short modern human-written paragraph,
+  while scoring an Alice in Wonderland excerpt as 0%. No local model here is a proven
+  detector bypass, and "undetectable on all detectors" cannot be guaranteed.
+  Treat any single score as evidence, not proof, and review facts.
+
+### Open Humanizer 4B (opt-in local Metal)
+
+| Item | Value |
+|---|---|
+| Repository | `gohumanize/gohumanize-open-humanizer` |
+| File | `gguf/gohumanize-open-humanizer-Q4_K_M.gguf` (2.5 GB, sha256 `eeeea25b…05cb6`) |
+| Base | Qwen3-4B full fine-tune (Apache-2.0) |
+| Runtime | `llama-server` (llama.cpp) with Apple Metal, private port 8091 |
+| Engine | `app/engines/open4b.py` — best-of-4 style prompts + local-detector ranking |
+
+- `HUMANFORGE_OPEN4B_GGUF`, `HUMANFORGE_OPEN4B_PORT` (default `8091`) and
+  `HUMANFORGE_OPEN4B_CANDIDATES` (default `4`; 2 for documents over three
+  sections) override the defaults. Install the runtime with
+  `scripts/install_llama_cpp_macos.sh`.
+- The engine starts `llama-server` lazily, rejects drafts that change protected
+  details, lose too much meaning or stop mid-sentence, and returns the
+  lowest-scoring valid draft. Missing model/server raises a clear 503; no
+  heuristic fallback in `auto`/`real` mode.
+- This is the heaviest local option (2.5 GB model, ~2.5–3 GB RSS, ~9–43 s per
+  request). Use it only when you want it; T5-base is the default.
+
+### 12B humanizer (CUDA GPU / Kaggle)
 
 | Item | Value |
 |---|---|
@@ -72,53 +142,15 @@ Its author's model is now the default:
 test verifies their published prompt fingerprint (`cc51d66b4c593fbe` for `X`).
 Requests use `/completion`, temperature 1.0, top-p 0.95, top-k/min-p disabled,
 repeat penalty 1.0 and no stop strings. Output hitting its generation limit is
-rejected rather than accepted as complete text.
+rejected rather than accepted as complete text. Its native instruction permits
+restructuring, so minimal edits are **not** guaranteed; names, numbers, meaning
+and formatting still need review.
 
-This is a trained rewriting model, not Mistral NeMo with a “humanize” prompt.
-Its native instruction permits restructuring, so minimal edits are **not
-guaranteed**. Names, numbers, meaning and formatting still need review. The
-author's reported detector results are not guarantees or our own benchmarks.
+### T5 LoRA trainer
 
-### Local Mac default: Open Humanizer 4B (Q4_K_M)
-
-On an 8 GB Apple-silicon Mac the 12B CUDA model does not fit. `auto` therefore
-prefers **Open Humanizer 4B** when its GGUF is downloaded:
-
-| Item | Value |
-|---|---|
-| Repository | `gohumanize/gohumanize-open-humanizer` |
-| File | `gguf/gohumanize-open-humanizer-Q4_K_M.gguf` (2.5 GB) |
-| Base | Qwen3-4B full fine-tune (Apache-2.0) |
-| Runtime | `llama-server` (llama.cpp) with Apple Metal, private port 8091 |
-| Engine | `app/engines/open4b.py` — best-of-4 style prompts + local-detector ranking |
-
-- The engine starts `third_party/llama.cpp/build/bin/llama-server` lazily (see
-  `scripts/install_llama_cpp_macos.sh`), rewrites each section with several
-  prompts, rejects drafts that change numbers/URLs/quotations, come back
-  nearly identical, or stop mid-sentence, and returns the draft with the lowest
-  local detector score.
-- The completion response reports the local detector score before and after
-  (sensitivity 0.50). That score is a ranking signal from the local e5-small
-  model, **not** a promise about GPTZero, Turnitin or any other detector.
-- `HUMANFORGE_OPEN4B_GGUF`, `HUMANFORGE_OPEN4B_PORT` (default `8091`) and
-  `HUMANFORGE_OPEN4B_CANDIDATES` (default `4`; 2 for documents over three
-  sections) override the defaults.
-- Missing model or missing `llama-server` raises a clear 503. There is no
-  heuristic fallback in `auto`/`real` mode.
-- **Measured on this Mac (M3, 8 GB), local e5-small detector at sensitivity
-  0.50:** on 61–214-word AI-style passages the source scored 0.92–0.94; the
-  best 4B draft per run scored **0.85–0.91** (typical 0.88–0.91). Ten prompt
-  variants on one passage ranged 0.83–0.93. Numbers and named entities were
-  preserved in our checks and no output was cut off, but the score is still
-  "Likely AI-generated" at the default sensitivity. Dragging sensitivity to 0
-  moves e.g. 0.91 to ~0.59. This model is **not** a proven detector bypass; no
-  humanizer can honestly promise "undetectable on all detectors".
-- BART-large and T5-small remain selectable for comparison, but they are small
-  style-transfer models; measured on the bundled local detector their outputs
-  stayed around 93% AI, so they are not the default.
-- Earlier T5 LoRA smoke training (`scripts/finetune_t5_humanizer.py`) peaked at
-  408 MB RSS and skipped 2/128 over-length pairs rather than truncating. It is
-  a pipeline check only; a full training run is not needed for the 4B default.
+`scripts/finetune_t5_humanizer.py` is a separate optional training tool; its
+smoke run peaked at 408 MB RSS and skipped 2/128 over-length pairs rather than
+truncating. It is not used automatically by any UI option.
 
 ### AI detector and sensitivity
 

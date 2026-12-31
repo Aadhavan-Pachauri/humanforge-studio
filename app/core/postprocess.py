@@ -22,6 +22,24 @@ _DATE = re.compile(
     r"|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\b"
     r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,\s*\d{4})?\b"
 )
+# Evidential claims a rewrite must not invent (e.g. "studies have shown").
+_ATTRIBUTION = re.compile(
+    r"\b(?:studies|research|science|scientists|experts|researchers)\s+(?:have\s+|has\s+)?"
+    r"(?:shown|show|shows|found|find|finds|suggest|suggests|say|says|believe|believes|agree|agrees)\b"
+    r"|\baccording to (?:studies|research|experts|scientists|researchers)\b",
+    re.I,
+)
+
+
+def added_attributions(source: str, output: str) -> list[str]:
+    """Return attribution phrases present in the rewrite but not in the source."""
+    src = {m.group(0).lower() for m in _ATTRIBUTION.finditer(source)}
+    found: list[str] = []
+    for match in _ATTRIBUTION.finditer(output):
+        phrase = match.group(0).lower()
+        if phrase not in src and phrase not in found:
+            found.append(phrase)
+    return found
 
 
 def extract_entities(text: str) -> dict[str, list[str]]:
@@ -189,6 +207,15 @@ def postprocess(
         warnings.append(
             f"New number(s) not in the source: {', '.join(added_numbers[:8])}. "
             "Check for invented details."
+        )
+
+    # 4b. Added attribution/evidence claims ("studies have shown", "according
+    # to experts") are a common seq2seq hallucination when the source had none.
+    invented_attributions = added_attributions(source, output)
+    if invented_attributions:
+        warnings.append(
+            f"Added attribution not in the source: {', '.join(invented_attributions[:4])}. "
+            "Verify that claim before use."
         )
 
     # 5. Safety: if output is drastically shorter, preserve source

@@ -63,6 +63,26 @@ def _seq2seq_available(key: str) -> bool:
     return manager.downloaded_path(spec) is not None
 
 
+_MODEL_TO_SEQ2SEQ = {
+    "bart": "bart-humanizer",
+    "t5": "t5-humanizer",
+    "flan-t5-base": "flan-t5-base-humanizer",
+    "textsight-t5-base": "t5-base-humanizer",
+}
+# Lightweight, Mac-friendly order for "auto" (uses ~1 GB RAM, ~2 s per short text).
+_AUTO_SEQ2SEQ_ORDER = (
+    "flan-t5-base-humanizer",
+    "t5-base-humanizer",
+    "t5-humanizer",
+)
+_SEQ2SEQ_KEYS = (
+    "flan-t5-base-humanizer",
+    "t5-base-humanizer",
+    "t5-humanizer",
+    "bart-humanizer",
+)
+
+
 def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
     import os
 
@@ -73,10 +93,15 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
         backend = str(settings_store.get_value("detection.backend", "classifier"))
         spec = manager.get_spec("humanizer")
         external_url = os.environ.get("HUMANFORGE_HUMANIZER_URL", "").strip()
+        twelve_ready = mode != "mock" and manager.downloaded_path(spec) is not None
         open4b_ready = mode != "mock" and find_gguf() is not None
+        seq_ready = {
+            seq_key: mode != "mock" and _seq2seq_available(seq_key) for seq_key in _SEQ2SEQ_KEYS
+        }
         key = (
-            f"{mode}:{backend}:{model}:{spec.repo}:{spec.spec.get('file')}:"
-            f"{open4b_ready}:{bool(external_url)}"
+            f"{mode}:{backend}:{model}:{int(twelve_ready)}:{int(open4b_ready)}:"
+            f"{int(bool(external_url))}:{''.join('1' if seq_ready[k] else '0' for k in _SEQ2SEQ_KEYS)}:"
+            f"{spec.repo}:{spec.spec.get('file')}"
         )
         if key not in _ENGINES:
             if model == "configured" and not external_url:
@@ -88,9 +113,17 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                     "Open Humanizer 4B (Q4_K_M, 2.5 GB) is not downloaded.",
                     "Download gohumanize/gohumanize-open-humanizer gguf/gohumanize-open-humanizer-Q4_K_M.gguf into data/models, or set HUMANFORGE_OPEN4B_GGUF.",
                 )
-            if mode == "mock":
+            lightweight_auto = model == "auto" and not external_url and not twelve_ready and any(
+                seq_ready[seq_key] for seq_key in _AUTO_SEQ2SEQ_ORDER
+            )
+            if model == "auto" and mode == "mock":
                 humanizer, detector, _default_g = registry.build_engines()
-            elif model in ("auto", "open4b") and open4b_ready:
+            elif model in _MODEL_TO_SEQ2SEQ:
+                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+                humanizer = Seq2SeqHumanizer(_MODEL_TO_SEQ2SEQ[model])
+                _default_h, detector, _default_g = registry.build_engines()
+            elif model == "open4b" or (model == "auto" and open4b_ready and not lightweight_auto and not external_url and not twelve_ready):
                 from app.engines.open4b import get_open4b_engine
 
                 humanizer = get_open4b_engine()
@@ -100,28 +133,27 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
 
                 humanizer = SelectiveHumanizer()
                 _default_h, detector, _default_g = registry.build_engines()
-            elif model in ("bart", "t5"):
-                seq2seq_key = "bart-humanizer" if model == "bart" else "t5-humanizer"
-                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
-
-                humanizer = Seq2SeqHumanizer(seq2seq_key)
-                _default_h, detector, _default_g = registry.build_engines()
-            elif model == "configured":
+            elif model == "configured" or (model == "auto" and external_url):
                 humanizer, detector, _default_g = registry.build_engines()
-            elif model == "auto" and external_url:
-                humanizer, detector, _default_g = registry.build_engines()
-            elif not manager.downloaded_path(spec) and _seq2seq_available("bart-humanizer"):
+            elif model == "auto":
                 from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
 
-                humanizer = Seq2SeqHumanizer("bart-humanizer")
-                _default_h, detector, _default_g = registry.build_engines()
-            elif not manager.downloaded_path(spec) and _seq2seq_available("t5-humanizer"):
-                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
-
-                humanizer = Seq2SeqHumanizer("t5-humanizer")
-                _default_h, detector, _default_g = registry.build_engines()
+                chosen = next((seq_key for seq_key in _AUTO_SEQ2SEQ_ORDER if seq_ready[seq_key]), None)
+                if chosen is not None:
+                    humanizer = Seq2SeqHumanizer(chosen)
+                    _default_h, detector, _default_g = registry.build_engines()
+                elif twelve_ready:
+                    humanizer, detector, _default_g = registry.build_engines()
+                elif seq_ready["bart-humanizer"]:
+                    humanizer = Seq2SeqHumanizer("bart-humanizer")
+                    _default_h, detector, _default_g = registry.build_engines()
+                else:
+                    humanizer, detector, _default_g = registry.build_engines()
             else:
-                humanizer, detector, _default_g = registry.build_engines()
+                raise ModelNotReady(
+                    f"Unknown humanizer model: {model}",
+                    "Choose auto, flan-t5-base, textsight-t5-base, t5, bart, open4b, 12b or configured.",
+                )
             _ENGINES[key] = (GanOrchestrator(humanizer, detector), humanizer, detector)
         return _ENGINES[key]
 
@@ -383,10 +415,12 @@ def humanize(req: HumanizeRequest) -> dict:
         before_score = selection.get("detector_before")
         after_score = selection.get("detector_after")
         if before_score is not None and after_score is not None:
+            method_note = selection.get("method_note") or (
+                "The engine generated several drafts and kept the one with the lowest local score."
+            )
             note = (
                 f"Local detector (sensitivity 0.50): {before_score:.0%} → {after_score:.0%} AI. "
-                "The 4B engine generated several drafts and ranked them by this local score with a "
-                "numbers/URLs/quotes guard. This is not a guarantee about external detectors — "
+                f"{method_note} This is not a guarantee about external detectors — "
                 "check the result in the Detector tab and review facts."
             )
         result = {"input": req.text, "output": output, "engine": getattr(humanizer, "used_engine", humanizer.name),

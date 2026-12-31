@@ -45,6 +45,7 @@ class HumanizeOptions(BaseModel):
     top_p: float = Field(default=0.92, gt=0, le=1)
     repetition_penalty: float = Field(default=1.08, ge=0.8, le=1.5)
     max_new_tokens: int = Field(default=0, ge=0)  # 0 = auto
+    passes: int = Field(default=1, ge=1, le=3)  # T5/BART re-runs on their own output
     seed: int = 7
 
 
@@ -57,7 +58,10 @@ class DetectRequest(BaseModel):
 class HumanizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     options: HumanizeOptions = Field(default_factory=HumanizeOptions)
-    model: Literal["auto", "open4b", "12b", "bart", "t5", "configured", "bonsai"] = "auto"
+    model: Literal[
+        "auto", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b", "12b",
+        "configured", "bonsai",
+    ] = "auto"
     save: bool = True
 
 

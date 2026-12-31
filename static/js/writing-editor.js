@@ -4,6 +4,11 @@
   const esc = HF.esc;
   HF.writingEditor = async function (view, kind) {
     const humanizer = kind === 'humanize';
+    let ready = null;
+    if (humanizer) { try { ready = (await HF.api('/api/health')).readiness || null; } catch {} }
+    const available = (flag) => !ready || ready.mode === 'mock' || !!ready[flag];
+    const modelOpt = (value, label, flag) => `<option value="${value}"${available(flag) ? '' : ' disabled'}>${label}${available(flag) || !flag ? '' : ' — not available'}</option>`;
+    const modelSelect = `<select id="weModel" data-tip-title="Humanizer model" data-tip="Auto uses the lightweight T5 models first (flan-t5-base HF, then textsightai T5-base, then T5-small). Open Humanizer 4B (2.5 GB, ~3 GB RAM) and BART are opt-in because they are heavy on an 8 GB Mac. These seq2seq models are light paraphrases, not proven detector bypasses — check the result yourself."><option value="auto">Auto (lightweight T5)</option>${modelOpt('flan-t5-base','T5-base · danibor/flan-t5-base-humanizer (HF, 250M)','flan_t5_base_downloaded')}${modelOpt('textsight-t5-base','T5-base · textsightai/humanizer-t5-base (250M)','textsight_t5_base_downloaded')}${modelOpt('t5','T5-small · textsightai/humanizer-t5-small (60M)','t5_small_downloaded')}${modelOpt('bart','BART-large (406M, heavy)','bart_downloaded')}${modelOpt('open4b','Open Humanizer 4B (2.5 GB, ~3 GB RAM)','open4b_downloaded')}${modelOpt('12b','12B Humanizer (3.9 GB, GPU only)','humanizer_downloaded')}${modelOpt('configured','My endpoint','custom_humanizer')}</select>`;
     const action = humanizer ? 'Humanize' : 'Paraphrase';
     const modes = ['standard','fluency','formal','academic','simple','creative','expand','shorten','custom'];
     const labels = {standard:'Standard',fluency:'Fluency',formal:'Formal',academic:'Academic',simple:'Simple',creative:'Creative',expand:'Expand',shorten:'Shorten',custom:'Custom'};
@@ -17,13 +22,14 @@
           <div class="writing-modes" role="tablist" aria-label="${humanizer ? 'Humanizer' : 'Paraphrasing modes'}">
             ${humanizer ? '<button class="active" role="tab" aria-selected="true" type="button">Humanize</button>' : modes.map(m=>`<button type="button" role="tab" data-mode="${m}" aria-selected="${m===draft.mode}" class="${m===draft.mode?'active':''}">${labels[m]}</button>`).join('')}
           </div>
-          <div class="writing-options">${humanizer ? `<select id="weModel" data-tip-title="Humanizer model" data-tip="Auto uses Open Humanizer 4B when downloaded (best local quality; best-of-3 candidates ranked by the local detector), then a configured endpoint, then the 12B (GPU), then BART/T5. BART and T5 are small style-transfer models and usually still score as AI."><option value="auto">Auto (best available)</option><option value="open4b">Open Humanizer 4B (2.5 GB, local Metal)</option><option value="12b">12B Humanizer (IQ2_XS QAT, 3.9 GB, GPU)</option><option value="bart">BART-large (406M, style transfer)</option><option value="t5">T5-small (60M, fine-tuned)</option><option value="configured">My endpoint</option></select>` : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
+          <div class="writing-options">${humanizer ? modelSelect : '<label for="weStrength" data-tip-title="Rewrite strength" data-tip="Steers the paraphrasing model toward a more conservative or more substantial rewrite. It is not a measured quality score.">Rewrite strength</label><input id="weStrength" type="range" min="10" max="100" step="5" value="65">'}</div>
         </div>
         ${humanizer ? `<div class="mode-custom" id="weOptions" aria-label="Humanizer options">
           <label class="small" data-tip-title="Voice" data-tip="Voice for models that accept editing instructions. The trained T5/BART checkpoints use their own fixed prompt format.">Voice <select id="weTone"><option value="natural">Natural</option><option value="casual">Casual</option><option value="professional">Professional</option><option value="academic">Academic</option></select></label>
           <label class="small" data-tip-title="Edit strength" data-tip="Controls rewrite length budget and beam search depth. Higher values allow a fuller rewrite; lower values keep output closer to the original length.">Edit strength <input id="weStrength" type="range" min="10" max="100" step="5" value="60"> <span id="weStrengthVal">60</span></label>
-          <label class="small" data-tip-title="Temperature" data-tip="Sampling temperature for the Open Humanizer 4B (samples between 0.90 and 1.10 for variety); for BART/T5, 0 uses deterministic beam search and above 0.1 uses sampling.">Temperature <input id="weTemperature" type="range" min="0" max="1.5" step="0.05" value="0.9"> <span id="weTemperatureVal">0.90</span></label>
+          <label class="small" data-tip-title="Temperature" data-tip="Sampling temperature for T5/BART (0.9 default; 0 uses deterministic beam search and above 0.1 uses sampling). Open Humanizer 4B samples between 0.90 and 1.10.">Temperature <input id="weTemperature" type="range" min="0" max="1.5" step="0.05" value="0.9"> <span id="weTemperatureVal">0.90</span></label>
           <label class="small" data-tip-title="Max new tokens" data-tip="Maximum generated tokens per section. 0 = automatic based on text length. Larger documents are split into sections automatically.">Max tokens <input id="weMaxTokens" type="number" min="0" max="2048" value="0" style="width:72px"></label>
+          <label class="small" data-tip-title="Passes (double run)" data-tip="T5/BART only: 1 runs once; 2 runs the model again on its own best output (double run) and keeps the lowest-scoring fact-safe draft; 3 adds a third pass. Open Humanizer 4B ignores this because it already drafts four candidates.">Passes <select id="wePasses"><option value="1">1</option><option value="2" selected>2 (double run)</option><option value="3">3</option></select></label>
           <label class="small" data-tip-title="Protect names &amp; numbers" data-tip="Verifies that numbers, URLs and quotations from your text survive. If a rewrite changes them, it retries deterministically and otherwise keeps the original section."><input id="wePreserve" type="checkbox" checked> Protect names &amp; numbers</label>
           <label class="small" data-tip-title="Keep headings &amp; lists" data-tip="Restores markdown headings and list markers that the rewrite may have dropped."><input id="weStructure" type="checkbox" checked> Keep headings &amp; lists</label>
         </div>` : ''}
@@ -140,6 +146,7 @@
               strength:Number($('#weStrength',view).value),
               temperature:Number($('#weTemperature',view).value),
               max_new_tokens:Number($('#weMaxTokens',view).value||0),
+              passes:Number($('#wePasses',view)?.value||2),
               preserve_entities:$('#wePreserve',view).checked,
               keep_structure:$('#weStructure',view).checked,
               top_p:Number(vals["generation.top_p"] ?? 0.92),

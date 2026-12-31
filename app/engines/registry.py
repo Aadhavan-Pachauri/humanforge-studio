@@ -216,11 +216,21 @@ def translate_smart(text: str, source: str = "en", target: str = "es") -> dict:
 def model_readiness() -> dict:
     from app.engines.open4b import find_gguf
 
+    def _downloaded(key: str) -> bool:
+        try:
+            return manager.downloaded_path(manager.get_spec(key)) is not None
+        except KeyError:
+            return False
+
     statuses = manager.model_status()
     by_key = {row["key"]: row for row in statuses}
     return {
         "mode": engine_mode(),
         "humanizer_downloaded": bool(by_key.get("humanizer", {}).get("downloaded")),
+        "flan_t5_base_downloaded": _downloaded("flan-t5-base-humanizer"),
+        "textsight_t5_base_downloaded": _downloaded("t5-base-humanizer"),
+        "t5_small_downloaded": _downloaded("t5-humanizer"),
+        "bart_downloaded": _downloaded("bart-humanizer"),
         "open4b_downloaded": find_gguf() is not None,
         "custom_humanizer": bool(os.environ.get("HUMANFORGE_HUMANIZER_URL")),
         "detector_downloaded": bool(by_key.get("detector", {}).get("downloaded")),

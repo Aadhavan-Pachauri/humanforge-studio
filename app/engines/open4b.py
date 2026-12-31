@@ -37,7 +37,12 @@ from pathlib import Path
 from app.config import settings
 from app.core.chunking import chunk_text
 from app.core.meaning import score_meaning
-from app.core.postprocess import entity_guard, grammar_repair, structural_integrity
+from app.core.postprocess import (
+    added_attributions,
+    entity_guard,
+    grammar_repair,
+    structural_integrity,
+)
 from app.engines.base import HumanizerEngine, ModelNotReady, ProgressFn
 from app.models import manager
 from app.schemas import HumanizeOptions
@@ -111,6 +116,9 @@ def _fact_problems(source: str, output: str) -> list[str]:
     added = sorted(output_numbers - source_numbers)
     if added:
         warnings.append("new numbers: " + ", ".join(added[:6]))
+    invented = added_attributions(source, output)
+    if invented:
+        warnings.append("added attribution: " + ", ".join(invented[:4]))
     return warnings
 
 
