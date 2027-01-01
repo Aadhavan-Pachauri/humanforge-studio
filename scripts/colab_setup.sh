@@ -81,8 +81,11 @@ sleep 2
 curl -fsS --max-time 5 "$PUBLIC_URL/api/health" >/dev/null 2>&1 && echo "==> Humanizer API reachable" || echo "==> API still warming up"
 curl -fsS --max-time 5 -H "X-Agent-Token: $CLOUD_TOKEN" "$AGENT_URL/status" >/dev/null 2>&1 && echo "==> Agent bridge reachable" || echo "==> Agent bridge still warming up"
 
-# Train the custom humanizer stack on the GPU if it is not there yet.
-if [[ ! -f data/finetuned/rnn-humanizer-t5-base/rnn_refiner.pt ]]; then
+# Train the custom humanizer stack on the GPU if it is not there yet and no
+# training process is already running (reruns of this cell stay safe).
+if pgrep -f "scripts/(build_humanizer_sft_dataset|finetune_flan_t5_base_humanizer|train_rnn_refiner)" >/dev/null 2>&1; then
+  echo "==> A training run is already active on this box; not starting another."
+elif [[ ! -f data/finetuned/rnn-humanizer-t5-base/rnn_refiner.pt ]]; then
   echo "==> Training in the background: data build -> T5 SFT phases 1+2 -> RNN refiner (logs/train.log)"
   nohup bash -c '
     set -e
