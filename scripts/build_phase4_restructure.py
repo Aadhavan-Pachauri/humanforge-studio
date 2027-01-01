@@ -24,6 +24,15 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 ATTACK = ROOT / "data/training_data/scidet_ai_attack.parquet"
 AI = ROOT / "data/training_data/scidet_ai.parquet"
+
+for _p in (ATTACK, AI):
+    if not _p.is_file():
+        # Cloud fallback: download from Hugging Face.
+        from huggingface_hub import hf_hub_download
+
+        name = "ai-attack" if "attack" in _p.name else "ai"
+        hf_hub_download("SpeedAI-Lab/SciDet-Bench", f"data/{name}.parquet", repo_type="dataset", local_dir=str(ROOT / "data/training_data"))
+        shutil.copyfile(ROOT / "data/training_data/data" / f"{name}.parquet", _p)
 OUT = ROOT / "data/training_data/humanizer_phase4_restructure.jsonl"
 SEED = 7
 BUDGET = 3200
