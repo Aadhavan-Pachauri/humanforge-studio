@@ -119,7 +119,21 @@ def is_downloaded(repo: str) -> bool:
 
 
 def downloaded_path(spec: ModelSpec) -> Path | None:
-    """Require the exact GGUF file, not a README, config, or another quant."""
+    """Require the exact weights, not a README, config, or another quant."""
+    local = spec.spec.get("local_path")
+    if local:
+        from app.config import BASE_DIR
+
+        candidate = Path(str(local)).expanduser()
+        if not candidate.is_absolute():
+            candidate = BASE_DIR / candidate
+        if (
+            candidate.is_dir()
+            and (candidate / "config.json").is_file()
+            and ((candidate / "model.safetensors").is_file() or any(candidate.glob("pytorch_model*.bin")))
+        ):
+            return candidate
+        return None
     if not spec.repo:
         return None
     folder = repo_cache_path(spec.repo) / "snapshots"
@@ -186,6 +200,7 @@ def model_status() -> list[dict]:
                 "download_gb": spec.download_gb,
                 "license": spec.spec.get("license"),
                 "configured": bool(spec.repo),
+                "local": bool(spec.spec.get("local_path")),
                 "downloaded": downloaded_path(spec) is not None,
                 "file": spec.spec.get("file"),
                 "backend": spec.spec.get("backend"),

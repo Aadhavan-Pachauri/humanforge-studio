@@ -63,22 +63,90 @@ T5 checkpoints:
 
 | UI option | Repository | Params | Local size | Notes |
 |---|---|---|---|---|
-| `auto` → T5-base (HF) | `danibor/flan-t5-base-humanizer` | 250M | ~0.95 GB | Older T5-base humanizer; loads the raw HF weights on CPU; default when present |
+| `auto` → custom SFT copy (`flan-t5-base-ft`) | local `data/finetuned/flan-t5-base-humanizer` (base `danibor/flan-t5-base-humanizer`) | 250M | ~0.95 GB | Our LoRA SFT copy trained on 4,348 openly licensed AI→human pairs; auto default once trained |
+| T5-base (HF) | `danibor/flan-t5-base-humanizer` | 250M | ~0.95 GB | Older T5-base humanizer; loads the raw HF weights on CPU |
 | T5-base (textsightai) | `textsightai/humanizer-t5-base` | 250M | ~0.89 GB | Same flan-T5-base family; downloaded locally. Its drafts often ramble and stop mid-word, so the guard trims to the last complete sentence and rejects drafts below the meaning gate — it frequently returns the original with a warning |
 | T5-small | `textsightai/humanizer-t5-small` | 60M | ~0.24 GB | Smallest; can hallucinate and run on |
 | BART-large | `cive202/humanize-ai-text-bart-large` | 406M | ~1.6 GB | Opt-in; heavy on 8 GB; style transfer only |
 | Open Humanizer 4B | `gohumanize/gohumanize-open-humanizer` Q4_K_M | 4B | 2.5 GB | Opt-in; needs llama-server Metal + ~2.5–3 GB RAM |
 
 `auto` order: configured endpoint (`HUMANFORGE_HUMANIZER_URL`) →
+`flan-t5-base-ft-humanizer` (custom SFT copy, once trained) →
 `flan-t5-base-humanizer` → `textsightai/humanizer-t5-base` →
 `textsightai/humanizer-t5-small` → 12B if downloaded → 4B if downloaded → BART →
-error. Each explicit UI option loads the downloaded Hugging Face weights for
-that exact repository; a local LoRA checkpoint is never silently substituted.
+error. Each explicit UI option loads exactly the weights named for it; a local
+LoRA checkpoint is never silently substituted, and the cached Hugging Face base
+weights are never modified.
+
+### Custom SFT copy (`flan-t5-base-ft`)
+
+`scripts/build_humanizer_sft_dataset.py` builds the training mix and
+`scripts/finetune_flan_t5_base_humanizer.py` fine-tunes a **copy** of
+`danibor/flan-t5-base-humanizer`, saved under
+`data/finetuned/flan-t5-base-humanizer`:
+
+- **Dataset (4,348 train + 60 held-out, whole pairs, no truncation, max 320
+  tokens per side):** 2,509 paragraph pairs from
+  `jialinyyzz/humanizer-data` `rewrite_sft/redistributable` (tier A: CRS
+  reports 1,200, eLife peer reviews 885, PeerRead 333, peS2o 91 — only
+  same-paragraph-count documents with content-word Jaccard 0.25–0.92 per
+  paragraph) + 1,839 pairs from `gohumanize/gohumanize-open-humanizer-dataset`
+  (fiction 1,314, nonfiction 417, modern 108). Every target is an authentic
+  human original under an open licence; no synthetic humanizer outputs and no
+  non-commercial split were used. The noisy `cive202/ai_human_rewrite_pairs`
+  set was inspected and excluded (titles/essay scaffolding not aligned with the
+  AI side).
+- **Method:** LoRA r=32, alpha=64, dropout 0.05 on every attention and FFN
+  projection (`q,k,v,o,wi,wo`): 9,240,576 trainable parameters (3.60% of
+  256.8M); embeddings frozen; gradient checkpointing; token-budget batches
+  (max 2 sequences, 1,024 tokens), gradient accumulation 4 (effective batch 8,
+  544 optimizer steps for 1 epoch), AdamW lr 3e-4, linear warmup/decay; adapter
+  merged into a normal T5 checkpoint after the epoch. MPS high/low watermark
+  caps (0.75/0.6) turn any over-allocation into a clean error instead of a
+  system crash.
+- **Two SFT phases (the final checkpoint):** phase 1 trained 1 epoch on the
+  4,348-pair mix (544 optimizer steps, 20.0 min, peak RSS 1.03 GB, MPS
+  ~1.2 GB). Phase 2 continued from that checkpoint for 1 epoch on the 1,839
+  goHumanize modern-human pairs at lr 1.5e-4 (230 steps, 15.3 min, peak RSS
+  682 MB). A phase-1 backup is kept at
+  `data/finetuned/flan-t5-base-humanizer-p1`.
+- **Held-out comparison (12 rows, greedy beam 2, local e5-small at sensitivity
+  0.50):**
+
+  | Model | Source→output detector | Mean detector drop | Meaning vs source | Complete endings |
+  |---|---|---|---|---|
+  | base `danibor/flan-t5-base-humanizer` | 0.850 → 0.792 | 0.058 | 0.634 | 11/12 |
+  | custom SFT, phase 1 | 0.850 → 0.823 | 0.027 | 0.862 | 9/12 |
+  | **custom SFT, phase 2 (final)** | 0.850 → **0.806** | **0.044** | **0.844** | **11/12** |
+
+  The base reduces the detector score slightly more but drifts badly on several
+  rows (meaning 0.18–0.47; it adds unrelated sentences). The SFT copy keeps
+  the meaning and still drops the detector score, with 11/12 complete endings.
+  Through the app's double-run pipeline the SFT copy is more faithful to the
+  source than the base (e.g. turning “It is worth noting that EDF Director
+  Gregory A. Beard emphasized…” into “The potential for a nuclear revival has
+  been highlighted by EDF’s Director…” instead of unrelated discount-window
+  sentences). Local scores still remain in the ~0.79–0.94 range on many formal
+  passages, so this is a quality improvement, not a guarantee of passing
+  GPTZero or any other detector.
+- **Rebuild:** `python scripts/build_humanizer_sft_dataset.py`, then
+  `python scripts/finetune_flan_t5_base_humanizer.py --epochs 1`, then phase 2:
+  `python scripts/build_humanizer_sft_dataset.py` output filtered to goHumanize
+  (`data/training_data/humanizer_sft_gohumanize_train.jsonl`) and
+  `python scripts/finetune_flan_t5_base_humanizer.py --epochs 1 --lr 1.5e-4 --init-from data/finetuned/flan-t5-base-humanizer --train-file data/training_data/humanizer_sft_gohumanize_train.jsonl`.
+  Evaluate with `python scripts/evaluate_flan_t5_base_sft.py --limit 12`.
+- **Architecture honesty:** flan-t5-base is already a T5 encoder–decoder
+  seq2seq transformer (the same family as BART/T5 humanizers), not a
+  decoder-only chat LLM. There is no secret "humanizer transformer" layer that
+  makes text undetectable; what changes behaviour is the supervised data,
+  trained weights, multi-pass decoding and detector-guided draft selection.
+  Detectors are also trained on humanized text, so no model here is guaranteed
+  to pass any external detector.
 
 **Double runs / multi-pass:** for T5 and BART, each section generates a sampled
 and a deterministic draft (two passes = up to four drafts), rejects drafts that
 are cut off mid-sentence, change numbers/URLs/quotes, add attribution phrases
-such as "studies have shown", or keep less than half of the source's meaning,
+such as "studies have shown", or keep less than 60% of the source's meaning,
 and returns the draft with the lowest local detector score. `Passes` in the UI
 (1–3, default 2) repeats the model on its own best draft. Open Humanizer 4B
 ignores `passes` because it already drafts four candidates with different

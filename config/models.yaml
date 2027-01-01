@@ -106,6 +106,29 @@ flan-t5-base-humanizer:
     cached weights showed the raw passage (no task prefix) gives the cleanest
     output; outputs are light paraphrases, so review facts and scores.
 
+flan-t5-base-ft-humanizer:
+  id: ""
+  name: T5-base Humanizer (custom SFT copy)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  local_path: data/finetuned/flan-t5-base-humanizer
+  notes: >
+    Custom SFT copy of danibor/flan-t5-base-humanizer: LoRA r=32/alpha=64 on
+    all attention and FFN projections (9.2M trainable params), merged after
+    training. Two SFT phases: (1) 4,348 openly licensed AI->human pairs
+    (gohumanize/open-humanizer-dataset + jialinyyzz/humanizer-data
+    redistributable CRS/eLife/PeerRead/peS2o paragraphs), 1 epoch;
+    (2) 1,839 gohumanize modern-human pairs, 1 epoch at lr 1.5e-4 from the
+    phase-1 checkpoint. Whole sequences only, never truncated. Held-out
+    comparison: meaning 0.84 vs base 0.63, local detector drop 0.044 vs 0.058,
+    complete endings 11/12. Saved under data/finetuned/flan-t5-base-humanizer;
+    the cached Hugging Face weights are never modified.
+
 t5-base-humanizer:
   id: textsightai/humanizer-t5-base
   name: T5-base Humanizer (textsightai)

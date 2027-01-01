@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import re
 import threading
+from pathlib import Path
 
+from app.config import BASE_DIR
 from app.core.chunking import chunk_text
 from app.core.meaning import score_meaning
 from app.core.postprocess import (
@@ -66,6 +68,21 @@ def _load_seq2seq(key: str):
 
 def _snapshot_path(key: str):
     spec = manager.get_spec(key)
+    local = spec.spec.get("local_path")
+    if local:
+        candidate = Path(str(local)).expanduser()
+        if not candidate.is_absolute():
+            candidate = BASE_DIR / candidate
+        if (
+            candidate.is_dir()
+            and (candidate / "config.json").is_file()
+            and ((candidate / "model.safetensors").is_file() or any(candidate.glob("pytorch_model*.bin")))
+        ):
+            return candidate
+        raise ModelNotReady(
+            f"{spec.name} is not available yet ({local}).",
+            "Train it with scripts/build_humanizer_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py.",
+        )
     base = manager.repo_cache_path(spec.repo) / "snapshots"
     if base.is_dir():
         for snap in sorted(base.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -277,7 +294,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
                     info["rejections"]["facts"] = info["rejections"].get("facts", 0) + 1
                     continue
                 meaning = float(score_meaning(source, text).score)
-                if meaning < 0.50 or len(text.split()) < max(3, int(words * 0.35)):
+                if meaning < 0.60 or len(text.split()) < max(3, int(words * 0.35)):
                     info["rejections"]["meaning"] = info["rejections"].get("meaning", 0) + 1
                     continue
                 det = self._score_detector(text)
