@@ -12,6 +12,7 @@ Subcommands (all speak to https://www.kaggle.com/api/v1):
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import urllib.request
