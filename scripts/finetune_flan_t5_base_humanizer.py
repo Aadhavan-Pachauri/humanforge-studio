@@ -68,8 +68,11 @@ def resolve_base(init_from: str | None) -> Path:
     for snap in reversed(snaps):
         if (Path(snap) / "model.safetensors").is_file():
             return Path(snap)
-    raise FileNotFoundError(
-        "danibor/flan-t5-base-humanizer is not in data/models; download it from Models & GPUs first."
+    # Cloud fallback: download the public base checkpoint from Hugging Face.
+    from huggingface_hub import snapshot_download
+
+    return Path(
+        snapshot_download(BASE_MODEL, cache_dir=str(ROOT / "data/models"))
     )
 
 

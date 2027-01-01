@@ -138,7 +138,11 @@ class HumanizerStack(Seq2SeqHumanizer):
             })
 
         evaluate(text, False)
-        cadenced = apply_cadence(text, level=1)
+        # Edit strength 70+ triggers level-2 structural cadence edits: relative
+        # clauses split into sentences, "because" clauses split off, evidential
+        # hedges removed. Below that, level 1 keeps the register conservative.
+        cadence_level = 2 if int(options.strength) >= 70 else 1
+        cadenced = apply_cadence(text, level=cadence_level)
         if cadenced and cadenced.strip().lower() != text.lower():
             cadenced = grammar_repair(cadenced, source)
             if self._ends_complete(source, cadenced):

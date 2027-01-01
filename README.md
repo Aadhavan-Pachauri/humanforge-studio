@@ -365,3 +365,27 @@ Functional/demo tests do not prove model quality or T4 throughput. The exact
 12B model still needs an end-to-end inference run on Kaggle CUDA; it has not
 been run on this development Mac. CUDA startup, model support and available
 memory can fail and are surfaced as errors, not hidden with rule-generated text.
+
+## ☁️ Connected cloud box (Colab/Kaggle T4)
+
+`scripts/colab_setup.sh` turns a Colab (or Kaggle) GPU cell into a **connected
+GPU box**: it installs deps, starts the HumanForge API behind a Cloudflare quick
+tunnel, protects every `/api` call with a random `X-HumanForge-Token` header,
+and trains the custom stack (data build → T5 SFT phases 1+2 → RNN refiner) in
+the background. The running API picks new checkpoints up automatically. Paste
+the printed URL + token back to your agent.
+
+Colab cell (Runtime → T4 GPU first):
+
+```
+!git clone https://github.com/Aadhavan-Pachauri/humanforge-studio.git /content/humanforge-studio
+%cd /content/humanforge-studio
+!bash scripts/colab_setup.sh
+```
+
+Kaggle alternative: run the same commands in a Notebook cell after attaching a
+T4/P100 (`Settings → Accelerator`). The official scriptable CLI is `kaggle`
+(installed in the repo venv); create a token at kaggle.com → Settings → API and
+place it at `~/.kaggle/kaggle.json` (chmod 600). For the full website with the
+design editor, use `./run.sh --cloud` instead (heavier: HyCanvas + Postgres +
+Go build). Set `HUMANFORGE_CLOUD_TOKEN` yourself to reuse a token across runs.

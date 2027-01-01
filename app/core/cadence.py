@@ -22,10 +22,11 @@ import statistics
 
 _LEADINS = [
     r"it is worth noting that\s+",
-    r"it is important to note that\s+",
-    r"it is important to recognise that\s+",
-    r"it is important to recognize that\s+",
-    r"it is important to remember that\s+",
+    r"it(?:'s| is) important to note that\s+",
+    r"it(?:'s| is) important to recognise that\s+",
+    r"it(?:'s| is) important to recognize that\s+",
+    r"it(?:'s| is) important to remember that\s+",
+    r"it(?:'s| is) worth remembering that\s+",
     r"it should be remembered that\s+",
     r"it should be noted that\s+",
     r"we must also remember that\s+",
@@ -128,6 +129,53 @@ _STOCK_RE = re.compile(
 )
 _CONTRACTION_RE = re.compile(r"\b\w+'(?:t|s|re|ve|ll|d|m)\b", re.I)
 
+# Level-2 structural edits: real sentence restructuring, still meaning-safe.
+_HEDGES = [
+    (r"\bhas been shown to\b", "can"), (r"\bhave been shown to\b", "can"),
+    (r"\bhas been demonstrated to\b", "can"), (r"\bhave been demonstrated to\b", "can"),
+    (r"\bis known to\b", "can"), (r"\bare known to\b", "can"),
+    (r"\bis believed to\b", "can"), (r"\bare believed to\b", "can"),
+    (r"\bis considered to\b", "can"), (r"\bare considered to\b", "can"),
+    (r"\bhas been found to\b", "can"), (r"\bhave been found to\b", "can"),
+    (r"\bwas found to\b", "can"), (r"\bwere found to\b", "can"),
+    (r"\bit has been shown that\b", "in fact"), (r"\bit has been demonstrated that\b", "in fact"),
+    (r"\bit should be noted that\b", ""), (r"\bit must be noted that\b", ""),
+]
+
+
+def _structural_pass(text: str) -> str:
+    """Level-2 edits: clause fronting, relative-clause splits, hedge removal."""
+    # 1. Evidential hedges -> plain, active phrasing ("has been shown to X" -> "can X").
+    for pattern, replacement in _HEDGES:
+        text = re.sub(
+            pattern,
+            lambda match, rep=replacement: _preserve_case(match.group(0), rep),
+            text,
+            flags=re.I,
+        )
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    text = re.sub(r"\b(in fact)\s+([a-z])", lambda m: m.group(1) + " " + m.group(2).upper(), text, flags=re.I)
+
+    # 2. Trailing "which" relative clause -> its own sentence.
+    #    ("The plan funds X, which was approved yesterday." -> "The plan funds X. It was approved yesterday.")
+    def _which(m: re.Match) -> str:
+        clause = m.group(1).strip()
+        return ". It " + clause + m.group(2)
+
+    text = re.sub(r",\s+which\s+([^,;.!?]{8,})([.!?])", _which, text)
+
+    # 3. "X because Y." -> "X. This is because Y." (adverbial clause split).
+    def _because(m: re.Match) -> str:
+        return ". This is because " + m.group(1) + m.group(2)
+
+    if not text.lstrip().lower().startswith("because"):
+        text = re.sub(r"\s+because\s+([^,.!?]+?)([.!?])", _because, text, count=2)
+
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    text = _sentence_start_capitalize(text)
+    return text.strip()
+
 
 def _cap_first(text: str) -> str:
     text = text.lstrip()
@@ -152,6 +200,13 @@ def _sentence_start_capitalize(text: str) -> str:
     )
 
 
+_SUBJECTIVE_START = re.compile(
+    r"^(?:they|it|this|these|those|he|she|there|we|you|i|one|people|teams?|managers?|students?|"
+    r"researchers?|users?|customers?|employees?|companies?|the |a |an |his |her |their |our |my )",
+    re.I,
+)
+
+
 def _split_long_sentences(text: str, max_words: int = 24) -> str:
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
     out: list[str] = []
@@ -166,7 +221,11 @@ def _split_long_sentences(text: str, max_words: int = 24) -> str:
                 left = sentence[: match.start()].strip()
                 right = sentence[match.end():].strip()
                 lw, rw = len(left.split()), len(right.split())
-                if lw >= 6 and rw >= 5:
+                # "; " joins independent clauses; the comma conjunctions only
+                # split when the right half carries its own subject (no bare
+                # verb fragments like "Improve sleep quality.").
+                independent = pattern == r";\s+"
+                if lw >= 6 and rw >= 5 and (independent or _SUBJECTIVE_START.match(right)):
                     distance = abs(match.start() - len(sentence) / 2)
                     if best is None or distance < best[0]:
                         best = (distance, left, right)
@@ -242,7 +301,12 @@ def apply_cadence(text: str, *, level: int = 1) -> str:
     value = re.sub(r"\s+([,.!?;:])", r"\1", value)
     value = re.sub(r",\s*\.", ".", value)
     value = _sentence_start_capitalize(value)
-    return value.strip()
+    value = value.strip()
+
+    # 8. Level 2: structural edits (clause splits/fronting, hedge removal).
+    if level >= 2:
+        value = _structural_pass(value)
+    return value
 
 
 def cadence_metrics(text: str) -> dict:

@@ -73,7 +73,8 @@ def resolve_tokenizer():
     for snap in reversed(snaps):
         if (Path(snap) / "model.safetensors").is_file():
             return AutoTokenizer.from_pretrained(snap)
-    raise FileNotFoundError("danibor/flan-t5-base-humanizer tokenizer not found in data/models")
+    # Cloud fallback: download from Hugging Face (public repo).
+    return AutoTokenizer.from_pretrained("danibor/flan-t5-base-humanizer")
 
 
 def main() -> int:
@@ -152,6 +153,19 @@ def main() -> int:
 
     # ------------------------------------------------------- 2. jialinyyzz humanizer-data
     jl_path = ROOT / "data/training_data/humanizer_data_rewrite_sft_redistributable.jsonl"
+    if not jl_path.is_file():
+        # Cloud fallback: download the redistributable split straight from HF.
+        try:
+            from huggingface_hub import hf_hub_download
+
+            hf_hub_download(
+                "jialinyyzz/humanizer-data",
+                "rewrite_sft/redistributable.jsonl",
+                repo_type="dataset",
+                local_dir=str(ROOT / "data/training_data"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"WARNING: could not fetch jialinyyzz/humanizer-data ({exc}); training on goHumanize only")
     if jl_path.is_file():
         jl_rows = [r for r in load_jsonl(str(jl_path)) if r.get("lang", "en") == "en"]
 

@@ -8,6 +8,7 @@ by the engine registry; demo mode runs anywhere.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 import time
@@ -49,6 +50,19 @@ from app.schemas_suite import (
 )
 
 app = FastAPI(title="HumanForge Studio", version=VERSION, docs_url="/api/docs", redoc_url=None)
+
+# Optional cloud-box guard: when HUMANFORGE_CLOUD_TOKEN is set (e.g. by
+# scripts/colab_setup.sh), every /api call must carry the matching
+# X-HumanForge-Token header. /api/health stays open for quick liveness checks.
+_CLOUD_TOKEN = os.environ.get("HUMANFORGE_CLOUD_TOKEN", "").strip()
+
+
+@app.middleware("http")
+async def cloud_token_guard(request: Request, call_next):
+    if _CLOUD_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        if request.headers.get("x-humanforge-token") != _CLOUD_TOKEN:
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-HumanForge-Token header."})
+    return await call_next(request)
 
 
 @app.exception_handler(ModelNotReady)
