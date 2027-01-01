@@ -31,6 +31,7 @@ import glob
 import json
 import random
 import re
+import shutil
 import statistics
 from pathlib import Path
 
@@ -175,12 +176,22 @@ def main() -> int:
         try:
             from huggingface_hub import hf_hub_download
 
-            hf_hub_download(
+            downloaded = hf_hub_download(
                 "jialinyyzz/humanizer-data",
                 "rewrite_sft/redistributable.jsonl",
                 repo_type="dataset",
                 local_dir=str(ROOT / "data/training_data"),
             )
+            # hf_hub_download keeps the repo's sub-path under local_dir.
+            downloaded = Path(downloaded)
+            candidates = [
+                downloaded,
+                ROOT / "data/training_data/rewrite_sft/redistributable.jsonl",
+                jl_path,
+            ]
+            source_path = next((c for c in candidates if c.is_file()), None)
+            if source_path is not None and source_path != jl_path:
+                shutil.copyfile(source_path, jl_path)
         except Exception as exc:  # noqa: BLE001
             print(f"WARNING: could not fetch jialinyyzz/humanizer-data ({exc}); training on goHumanize only")
     if jl_path.is_file():
