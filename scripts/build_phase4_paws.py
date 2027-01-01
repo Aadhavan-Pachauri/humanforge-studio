@@ -35,7 +35,7 @@ def main() -> int:
         return 1
 
     rng = random.Random(SEED)
-    ds = load_dataset("paws", "labeled_full", split="train")
+    ds = load_dataset("paws", "labeled_final", split="train")
     rows = []
     for row in ds:
         if int(row["label"]) != 1:  # 1 = true paraphrase
@@ -46,7 +46,7 @@ def main() -> int:
             continue
         if a.lower() == b.lower():
             continue
-        rows.append({"input": a, "output": b, "source": "paws/labeled_full", "category": "paraphrase"})
+        rows.append({"input": a, "output": b, "source": "paws/labeled_final", "category": "paraphrase"})
     rng.shuffle(rows)
     rows = rows[:BUDGET]
     OUT.parent.mkdir(parents=True, exist_ok=True)
