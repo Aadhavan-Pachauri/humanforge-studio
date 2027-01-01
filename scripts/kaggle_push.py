@@ -28,7 +28,6 @@ def main() -> int:
 
     import types
 
-    import kaggle
     from kaggle.api.kaggle_api_extended import KaggleApi
 
     captured = {}
