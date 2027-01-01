@@ -25,7 +25,7 @@ BASE = "https://www.kaggle.com/api/v1"
 # kaggle.com -> Settings -> API.
 TOKEN_FILE = ROOT / "scripts/kaggle_token.json"
 DEFAULT_TOKEN = "KGAT_603f0c933f3385ae3a08d507ae2db38d"
-OWNER = "aadhavan-pachauri"
+OWNER = "dakshpachauri12344"
 
 
 def token() -> str:
