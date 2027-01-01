@@ -43,6 +43,11 @@ HUMANFORGE_ENGINE="${HUMANFORGE_ENGINE:-real}" HUMANFORGE_CLOUD_TOKEN="$CLOUD_TO
   nohup python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8787 > logs/writer.log 2>&1 &
 echo $! >> logs/cloud-box.pids
 
+echo "==> Starting the agent bridge (full remote control for the trusted agent)"
+AGENT_TOKEN="$CLOUD_TOKEN" nohup python3 -m uvicorn scripts.agent_bridge:app \
+  --host 127.0.0.1 --port 8791 > logs/agent-bridge.log 2>&1 &
+echo $! >> logs/cloud-box.pids
+
 if [[ ! -x third_party/cloudflared ]] && ! command -v cloudflared >/dev/null 2>&1; then
   echo "==> Fetching cloudflared"
   curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64" -o third_party/cloudflared
@@ -51,20 +56,28 @@ fi
 CLOUDFLARED="$(command -v cloudflared || echo "$ROOT/third_party/cloudflared")"
 nohup "$CLOUDFLARED" tunnel --url http://127.0.0.1:8787 --no-autoupdate > logs/cloudflared.log 2>&1 &
 echo $! >> logs/cloud-box.pids
+nohup "$CLOUDFLARED" tunnel --url http://127.0.0.1:8791 --no-autoupdate > logs/cloudflared-agent.log 2>&1 &
+echo $! >> logs/cloud-box.pids
 
 PUBLIC_URL=""
+AGENT_URL=""
 for _ in {1..90}; do
-  PUBLIC_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' logs/cloudflared.log | head -1 || true)"
-  [[ -n "$PUBLIC_URL" ]] && break
-  kill -0 "$(head -n1 logs/cloud-box.pids)" 2>/dev/null || break
+  if [[ -z "$PUBLIC_URL" ]]; then
+    PUBLIC_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' logs/cloudflared.log | head -1 || true)"
+  fi
+  if [[ -z "$AGENT_URL" ]]; then
+    AGENT_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' logs/cloudflared-agent.log | head -1 || true)"
+  fi
+  [[ -n "$PUBLIC_URL" && -n "$AGENT_URL" ]] && break
   sleep 1
 done
-if [[ -z "$PUBLIC_URL" ]]; then
-  echo "Cloudflare tunnel failed. See logs/cloudflared.log and logs/writer.log" >&2
+if [[ -z "$PUBLIC_URL" || -z "$AGENT_URL" ]]; then
+  echo "Cloudflare tunnel failed. See logs/cloudflared.log and logs/cloudflared-agent.log" >&2
   exit 1
 fi
 sleep 2
-curl -fsS --max-time 5 "$PUBLIC_URL/api/health" >/dev/null 2>&1 && echo "==> API reachable through the tunnel" || echo "==> API still warming up; try again in a minute"
+curl -fsS --max-time 5 "$PUBLIC_URL/api/health" >/dev/null 2>&1 && echo "==> Humanizer API reachable" || echo "==> API still warming up"
+curl -fsS --max-time 5 -H "X-Agent-Token: $CLOUD_TOKEN" "$AGENT_URL/status" >/dev/null 2>&1 && echo "==> Agent bridge reachable" || echo "==> Agent bridge still warming up"
 
 # Train the custom humanizer stack on the GPU if it is not there yet.
 if [[ ! -f data/finetuned/rnn-humanizer-t5-base/rnn_refiner.pt ]]; then
@@ -86,19 +99,24 @@ cat <<EOF
 ================================================================
 HumanForge cloud box is connected.
 
-Public URL: $PUBLIC_URL
-API token:  $CLOUD_TOKEN
+Agent URL (full control): $AGENT_URL
+Humanizer API URL:        $PUBLIC_URL
+Token (both):             $CLOUD_TOKEN
 
-Paste BOTH lines back to your agent. Authenticated calls look like:
-  curl "$PUBLIC_URL/api/health" -H "X-HumanForge-Token: $CLOUD_TOKEN"
-  curl -X POST "$PUBLIC_URL/api/humanize" -H "X-HumanForge-Token: $CLOUD_TOKEN" \\
-       -H "Content-Type: application/json" \\
-       -d '{"text":"paste your draft","model":"rnn","options":{"strength":80,"passes":2}}'
+Paste ALL THREE lines back to your agent. Examples:
 
-- /api/health needs no token; every other /api call does.
-- The browser UI on this URL is NOT usable without the token header (by design).
-- Background training writes to logs/train.log; new checkpoints are picked up
-  automatically by the running API.
+  Agent (run any command):
+    curl -s -X POST "$AGENT_URL/run" -H "X-Agent-Token: $CLOUD_TOKEN" \\
+      -H "Content-Type: application/json" \\
+      -d '{"cmd":"nvidia-smi","timeout":30}'
+
+  Humanizer:
+    curl -s -X POST "$PUBLIC_URL/api/humanize" -H "X-HumanForge-Token: $CLOUD_TOKEN" \\
+      -H "Content-Type: application/json" \\
+      -d '{"text":"paste your draft","model":"rnn","options":{"strength":80,"passes":2}}'
+
+- Background training (T5 SFT + RNN) writes to logs/train.log; the running API
+  picks new checkpoints up automatically.
 - Stop everything with: kill \$(cat logs/cloud-box.pids)
 ================================================================
 EOF
