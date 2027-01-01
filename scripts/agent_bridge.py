@@ -20,8 +20,8 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles  # noqa: F401  (uvicorn needs it bundled)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def _auth(request) -> None:
 
 
 @app.get("/status")
-def status(request):
+def status(request: Request):
     _auth(request)
     gpu = subprocess.run(
         ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader"],
@@ -56,7 +56,7 @@ def status(request):
 
 
 @app.post("/run")
-def run(request, payload: dict):
+def run(request: Request, payload: dict):
     _auth(request)
     cmd = str((payload or {}).get("cmd", "")).strip()
     if not cmd:
@@ -95,7 +95,7 @@ def run(request, payload: dict):
 
 
 @app.get("/log")
-def log(request, path: str, tail: int = 200):
+def log(request: Request, path: str, tail: int = 200):
     _auth(request)
     target = (ROOT / path).resolve() if not Path(path).is_absolute() else Path(path)
     if not str(target).startswith(str(ROOT)):
@@ -107,7 +107,7 @@ def log(request, path: str, tail: int = 200):
 
 
 @app.post("/upload")
-def upload(request, file: UploadFile = File(...), path: str = ""):
+def upload(request: Request, file: UploadFile = File(...), path: str = ""):
     _auth(request)
     rel = (path or f"uploads/{file.filename}").strip()
     target = (ROOT / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
@@ -120,7 +120,7 @@ def upload(request, file: UploadFile = File(...), path: str = ""):
 
 
 @app.get("/download")
-def download(request, path: str):
+def download(request: Request, path: str):
     _auth(request)
     target = (ROOT / path).resolve() if not Path(path).is_absolute() else Path(path)
     if not str(target).startswith(str(ROOT)):
