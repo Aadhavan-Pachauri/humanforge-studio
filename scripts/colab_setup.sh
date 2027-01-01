@@ -30,6 +30,28 @@ fi
 echo "==> Installing Python dependencies"
 python3 -m pip install -q -r requirements.txt 2>&1 | tail -2 || true
 
+# Google Drive persistence: restore the latest snapshot, then keep snapshotting
+# every SNAPSHOT_INTERVAL seconds so a dead VM never loses finished phases.
+if [[ -d /content ]] && [[ "${HUMANFORGE_NO_DRIVE:-0}" != "1" ]]; then
+  echo "==> Mounting Google Drive (approve the popup if asked)"
+  python3 - <<'PY' 2>&1 | tail -2 || true
+from google.colab import drive
+drive.mount('/content/drive', force_remount=False)
+print("drive mounted")
+PY
+  SNAP="/content/drive/MyDrive/humanforge_snapshot/snapshot-latest.tar.gz"
+  if [[ -f "$SNAP" ]]; then
+    echo "==> Restoring snapshot from Drive ($(du -h "$SNAP" | cut -f1))"
+    tar xzf "$SNAP"
+    echo "==> Restored checkpoints, training data and markers; finished phases are skipped automatically"
+  else
+    echo "==> No Drive snapshot yet; training will start fresh and snapshots will appear in Drive"
+  fi
+  nohup bash scripts/drive_snapshotter.sh > logs/snapshotter.log 2>&1 &
+  echo $! >> logs/cloud-box.pids
+  echo "==> Drive snapshotter running (every ${SNAPSHOT_INTERVAL:-600}s, logs/snapshotter.log)"
+fi
+
 CLOUD_TOKEN="${HUMANFORGE_CLOUD_TOKEN:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')}"
 
 # Stop previous instances from an earlier cell run.
