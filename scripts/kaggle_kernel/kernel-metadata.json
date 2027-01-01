@@ -1,6 +1,6 @@
 {
-  "id": "aadhavan-pachauri/humanforge-train",
-  "title": "HumanForge custom humanizer training (TPU/T4)",
+  "id": "dakshpachauri12344/humanforge-train",
+  "title": "humanforge-train",
   "code_file": "humanforge_train.py",
   "language": "python",
   "kernel_type": "script",
