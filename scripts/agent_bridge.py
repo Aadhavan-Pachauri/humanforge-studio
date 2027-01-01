@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles  # noqa: F401  (uvicorn needs it bundled)
 
@@ -107,7 +107,7 @@ def log(request: Request, path: str, tail: int = 200):
 
 
 @app.post("/upload")
-def upload(request: Request, file: UploadFile = File(...), path: str = ""):  # noqa: B008
+def upload(request: Request, file: UploadFile = File(...), path: str = Form("")):  # noqa: B008
     _auth(request)
     rel = (path or f"uploads/{file.filename}").strip()
     target = (ROOT / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
