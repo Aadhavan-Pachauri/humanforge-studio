@@ -34,7 +34,9 @@ CLOUD_TOKEN="${HUMANFORGE_CLOUD_TOKEN:-$(python3 -c 'import secrets; print(secre
 
 # Stop previous instances from an earlier cell run.
 pkill -f "uvicorn app.main:app" 2>/dev/null || true
+pkill -f "scripts.agent_bridge:app" 2>/dev/null || true
 pkill -f "cloudflared tunnel --url http://127.0.0.1:8787" 2>/dev/null || true
+pkill -f "cloudflared tunnel --url http://127.0.0.1:8791" 2>/dev/null || true
 sleep 1
 : > logs/cloud-box.pids
 
