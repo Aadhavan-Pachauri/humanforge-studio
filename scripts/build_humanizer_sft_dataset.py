@@ -113,7 +113,24 @@ def main() -> int:
     go_train_path = next((p for p in go_files if p.endswith("train.jsonl")), None)
     go_test_path = next((p for p in go_files if p.endswith("test.jsonl")), None)
     if not go_train_path:
-        raise FileNotFoundError("goHumanize dataset not found; run scripts/fetch_raid_samples.py or download it first")
+        # Cloud fallback: download the public goHumanize dataset split files.
+        try:
+            from huggingface_hub import hf_hub_download
+
+            hf_hub_download(
+                "gohumanize/gohumanize-open-humanizer-dataset",
+                "train.jsonl", repo_type="dataset", local_dir=str(ROOT / "data/training_data/gohumanize"),
+            )
+            hf_hub_download(
+                "gohumanize/gohumanize-open-humanizer-dataset",
+                "test.jsonl", repo_type="dataset", local_dir=str(ROOT / "data/training_data/gohumanize"),
+            )
+            go_train_path = str(ROOT / "data/training_data/gohumanize/train.jsonl")
+            go_test_path = str(ROOT / "data/training_data/gohumanize/test.jsonl")
+        except Exception as exc:  # noqa: BLE001
+            raise FileNotFoundError(
+                "goHumanize dataset not found locally and the HF download failed; run scripts/fetch_raid_samples.py first"
+            ) from exc
 
     def load_jsonl(path: str) -> list[dict]:
         return [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
