@@ -32,6 +32,8 @@ from app.core.chunking import chunk_text
 from app.core.meaning import score_meaning
 from app.core.postprocess import (
     added_attributions,
+    added_quotations,
+    adds_persona,
     entity_guard,
     grammar_repair,
     structural_integrity,
@@ -286,7 +288,10 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 text = structural_integrity(source, text)
             text = grammar_repair(text, source)
             if options.preserve_entities and (
-                not self._fact_safe(source, text) or added_attributions(source, text)
+                not self._fact_safe(source, text)
+                or added_attributions(source, text)
+                or added_quotations(source, text)
+                or adds_persona(source, text)
             ):
                 info["rejections"]["facts"] = info["rejections"].get("facts", 0) + 1
                 return None

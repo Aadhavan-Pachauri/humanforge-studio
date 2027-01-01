@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as VERSION
-from app.config import STATIC_DIR, settings
+from app.config import BASE_DIR, STATIC_DIR, settings
 from app.core import (
     citations,
     document_jobs,
@@ -100,6 +100,9 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
         external_url = os.environ.get("HUMANFORGE_HUMANIZER_URL", "").strip()
         twelve_ready = mode != "mock" and manager.downloaded_path(spec) is not None
         open4b_ready = mode != "mock" and find_gguf() is not None
+        rnn_ready = mode != "mock" and (
+            BASE_DIR / "data/finetuned/rnn-humanizer-t5-base/rnn_refiner.pt"
+        ).is_file()
         seq_ready = {
             seq_key: mode != "mock" and _seq2seq_available(seq_key) for seq_key in _SEQ2SEQ_KEYS
         }
@@ -118,11 +121,37 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                     "Open Humanizer 4B (Q4_K_M, 2.5 GB) is not downloaded.",
                     "Download gohumanize/gohumanize-open-humanizer gguf/gohumanize-open-humanizer-Q4_K_M.gguf into data/models, or set HUMANFORGE_OPEN4B_GGUF.",
                 )
+            if model == "stack" and mode != "mock" and not seq_ready["flan-t5-base-ft-humanizer"]:
+                raise ModelNotReady(
+                    "Humanizer Stack needs the custom SFT T5-base copy first.",
+                    "Train it with scripts/build_humanizer_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py.",
+                )
+            if model == "rnn" and mode != "mock" and not rnn_ready:
+                raise ModelNotReady(
+                    "The RNN Refiner humanizer is not trained yet.",
+                    "Run scripts/train_rnn_refiner.py (saves to data/finetuned/rnn-humanizer-t5-base).",
+                )
             lightweight_auto = model == "auto" and not external_url and not twelve_ready and any(
                 seq_ready[seq_key] for seq_key in _AUTO_SEQ2SEQ_ORDER
             )
             if model == "auto" and mode == "mock":
                 humanizer, detector, _default_g = registry.build_engines()
+            elif model == "stack":
+                if mode == "mock":
+                    humanizer, detector, _default_g = registry.build_engines()
+                else:
+                    from app.engines.humanizer_stack import HumanizerStack
+
+                    humanizer = HumanizerStack()
+                    _default_h, detector, _default_g = registry.build_engines()
+            elif model == "rnn":
+                if mode == "mock":
+                    humanizer, detector, _default_g = registry.build_engines()
+                else:
+                    from app.engines.rnn_humanizer import RNNHumanizer
+
+                    humanizer = RNNHumanizer()
+                    _default_h, detector, _default_g = registry.build_engines()
             elif model in _MODEL_TO_SEQ2SEQ:
                 from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
 

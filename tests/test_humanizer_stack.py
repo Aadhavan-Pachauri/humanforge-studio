@@ -1,0 +1,85 @@
+"""Tests for the Humanizer Stack: cadence transformer, guards and Critic."""
+
+from __future__ import annotations
+
+from app.core.cadence import apply_cadence, cadence_bonus, cadence_metrics
+from app.core.postprocess import added_quotations, adds_persona, postprocess
+
+
+def test_cadence_turns_formal_markers_into_spoken_ones():
+    text = (
+        "Furthermore, individuals utilize numerous tools to streamline operations, and they can obtain "
+        "additional insights. However, it is important to recognize that approximately half of teams do "
+        "not utilize them consistently."
+    )
+    out = apply_cadence(text)
+    assert "Also, people use many tools to simplify operations" in out
+    assert "However" not in out and "But " in out
+    assert "it's important to recognize" in out
+    assert "about half of teams don't use them consistently" in out
+    assert "utilize" not in out and "approximately" not in out
+    metrics = cadence_metrics(out)
+    assert metrics["stock_phrases"] == 0
+    assert metrics["contractions_per_100"] > 0
+    assert cadence_bonus(out) > cadence_bonus(text)
+
+
+def test_cadence_removes_leadins_and_keeps_numbers():
+    text = (
+        "I would like to emphasise that in 2024 regular exercise helped approximately 48,000 residents "
+        "across 3 districts. It is worth noting that even short walks help."
+    )
+    out = apply_cadence(text)
+    assert out.startswith("In 2024 regular exercise helped about 48,000 residents")
+    assert "worth noting" not in out
+    assert "2024" in out and "48,000" in out and "3 districts" in out
+
+
+def test_cadence_splits_very_long_sentences_at_safe_boundaries():
+    text = (
+        "Remote teams now depend on clear written updates, shared dashboards, and regular check-ins; "
+        "managers who protect focus time get better results, and staff who feel trusted stay longer in "
+        "their roles."
+    )
+    out = apply_cadence(text)
+    assert "." in out and cadence_metrics(out)["sentences"] >= 1
+    # no words are dropped or duplicated by the split
+    assert out.lower().count("managers") == 1 and out.count("dashboards") == 1
+
+
+def test_invented_quote_and_persona_guards():
+    src = "The council approved the plan on Tuesday."
+    quoted = 'The mayor said "This is a great day for our city and everyone in it."'
+    assert added_quotations(src, quoted) != []
+    assert added_quotations(src, "The council approved the plan on Tuesday.") == []
+    assert adds_persona("Regular exercise helps the heart.", "I think exercise helps my heart.") is True
+    assert adds_persona("I think exercise helps the heart.", "I think exercise helps the heart.") is False
+    assert adds_persona("The US economy grew.", "The US economy grew strongly.") is False
+    _, warnings = postprocess(src, quoted)
+    assert any("Added quotation" in w for w in warnings)
+    _, persona_warnings = postprocess("Regular exercise helps the heart.", "I think exercise helps my heart.")
+    assert any("first-person" in w for w in persona_warnings)
+
+
+def test_stack_critic_filters_disfluent_low_score_candidates():
+    from app.engines.humanizer_stack import HumanizerStack
+
+    stack = HumanizerStack.__new__(HumanizerStack)  # no model loading needed for the Critic
+    pool = [
+        {"text": "garbled", "detector": 0.60, "fluency": 2.5, "cadence_bonus": 0.1, "meaning": 0.7},
+        {"text": "clean-b", "detector": 0.82, "fluency": 0.9, "cadence_bonus": 0.2, "meaning": 0.8},
+        {"text": "clean-c", "detector": 0.80, "fluency": 1.2, "cadence_bonus": 0.5, "meaning": 0.8},
+    ]
+    chosen = stack._pick(pool)
+    assert chosen["text"] == "clean-c"
+
+
+def test_stack_critic_tie_breaks_on_cadence_bonus():
+    from app.engines.humanizer_stack import HumanizerStack
+
+    stack = HumanizerStack.__new__(HumanizerStack)
+    pool = [
+        {"text": "plain", "detector": 0.80, "fluency": 1.0, "cadence_bonus": 0.1, "meaning": 0.8},
+        {"text": "cadenced", "detector": 0.80, "fluency": 1.0, "cadence_bonus": 0.4, "meaning": 0.8},
+    ]
+    assert stack._pick(pool)["text"] == "cadenced"

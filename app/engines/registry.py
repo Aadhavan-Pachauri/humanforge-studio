@@ -228,6 +228,9 @@ def model_readiness() -> dict:
         "mode": engine_mode(),
         "humanizer_downloaded": bool(by_key.get("humanizer", {}).get("downloaded")),
         "flan_t5_base_ft_downloaded": _downloaded("flan-t5-base-ft-humanizer"),
+        "rnn_humanizer_downloaded": (
+            app_settings.data_dir / "finetuned/rnn-humanizer-t5-base/rnn_refiner.pt"
+        ).is_file(),
         "flan_t5_base_downloaded": _downloaded("flan-t5-base-humanizer"),
         "textsight_t5_base_downloaded": _downloaded("t5-base-humanizer"),
         "t5_small_downloaded": _downloaded("t5-humanizer"),

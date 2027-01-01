@@ -179,6 +179,34 @@ candidates with different prompts.
   detector bypass, and "undetectable on all detectors" cannot be guaranteed.
   Treat any single score as evidence, not proof, and review facts.
 
+### RNN Refiner Humanizer (`rnn`, custom architecture)
+
+A humanizer-specific module added **on top of the exact SFT T5 checkpoint**
+(`data/finetuned/flan-t5-base-humanizer`):
+
+```
+T5 encoder -> BiGRU refiner (384 hidden, bidirectional)
+            + voice / strength-bucket / temperature control embeddings
+            + gated residual (starts near identity) -> T5 decoder
+```
+
+Only the **3.26 M RNN/control parameters** are trained (T5 frozen) in
+`scripts/train_rnn_refiner.py` on `data/training_data/humanizer_phase3_train.jsonl`
+— 2,855 diverse pairs (goHumanize modern/fiction/nonfiction, jialinyyzz formal
+CRS/eLife/PeerRead, cleaned cive202 academic/technical). The checkpoint is
+`data/finetuned/rnn-humanizer-t5-base/rnn_refiner.pt` (12 MB) plus the tokenizer
+and `rnn_humanizer.json`; the T5 weights stay in the phase-2 directory.
+
+At inference `app/engines/rnn_humanizer.py` runs a **3-round (4 when Passes ≥ 2)
+detector-feedback loop**: draft → fact/quote/persona/meaning guards + cadence
+edit + fluency NLL → Critic (local detector + meaning + fluency + cadence) → feed
+the winner back in. Voice/strength/temperature from the UI become real control
+tensors. Measured on the standard exercise passage: 0.941 → 0.887 in ~21 s; a
+short paragraph 0.867 → 0.792 in ~9 s. CPU INT8 dynamic quantization is
+available via `HUMANFORGE_T5_INT8=1` (off by default — it degraded draft
+quality in testing). Train on a cloud T4 with the same script (it now selects
+CUDA automatically).
+
 ### Open Humanizer 4B (opt-in local Metal)
 
 | Item | Value |

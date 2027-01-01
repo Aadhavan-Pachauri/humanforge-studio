@@ -59,7 +59,7 @@ class HumanizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     options: HumanizeOptions = Field(default_factory=HumanizeOptions)
     model: Literal[
-        "auto", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart",
+        "auto", "rnn", "stack", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart",
         "open4b", "12b", "configured", "bonsai",
     ] = "auto"
     save: bool = True

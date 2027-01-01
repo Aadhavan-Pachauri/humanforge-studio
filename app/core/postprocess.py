@@ -42,6 +42,36 @@ def added_attributions(source: str, output: str) -> list[str]:
     return found
 
 
+_QUOTED_SPAN = re.compile(r"[\"\u201c]([^\"\u201d]{20,400})[\"\u201d]")
+_FIRST_PERSON = re.compile(
+    r"\b(I|I'm|I've|I'd|I'll|my|me|we|we're|we've|we'd|we'll|our|us|We|We're|We've|Our|My|Me)\b"
+)
+
+
+def _normalise_span(text: str) -> str:
+    text = text.lower().replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def added_quotations(source: str, output: str) -> list[str]:
+    """Quoted passages (20+ chars) that appear in the rewrite but not in the source."""
+    src_norm = _normalise_span(source)
+    found: list[str] = []
+    for match in _QUOTED_SPAN.finditer(output):
+        span = match.group(1)
+        key = _normalise_span(span)
+        if key and key not in src_norm and key not in found:
+            found.append(key)
+    return found
+
+
+def adds_persona(source: str, output: str) -> bool:
+    """True when the rewrite introduces first-person voice the source never used."""
+    if _FIRST_PERSON.search(source):
+        return False
+    return bool(_FIRST_PERSON.search(output))
+
+
 def extract_entities(text: str) -> dict[str, list[str]]:
     """Extract all protected entities from source text."""
     return {
@@ -216,6 +246,16 @@ def postprocess(
         warnings.append(
             f"Added attribution not in the source: {', '.join(invented_attributions[:4])}. "
             "Verify that claim before use."
+        )
+    invented_quotes = added_quotations(source, output)
+    if invented_quotes:
+        warnings.append(
+            f"Added quotation not in the source: \"{invented_quotes[0][:70]}…\". Verify it before use."
+        )
+    if adds_persona(source, output):
+        warnings.append(
+            "The rewrite introduced first-person voice (I/we/my) that the source did not use. "
+            "Check that the new perspective is appropriate."
         )
 
     # 5. Safety: if output is drastically shorter, preserve source

@@ -222,7 +222,12 @@ def main() -> int:
     from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
     if args.device == "auto":
-        device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+        if torch.cuda.is_available():
+            device = torch.device("cuda")
+        elif torch.backends.mps.is_available():
+            device = torch.device("mps")
+        else:
+            device = torch.device("cpu")
     else:
         device = torch.device(args.device)
     torch.set_num_threads(4)
