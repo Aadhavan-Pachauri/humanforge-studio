@@ -176,9 +176,14 @@ def main() -> int:
                     avg = running / (args.grad_accum * 10)
                     running = 0.0
                     elapsed = time.time() - started
+                    memory_note = ""
+                    if device.type == "mps":
+                        memory_note = f" MPS {torch.mps.current_allocated_memory()/1e9:.2f}GB"
+                    elif device.type == "cuda":
+                        memory_note = f" CUDA {torch.cuda.memory_allocated()/1e9:.2f}GB"
                     print(
                         f"epoch {epoch+1} step {step} loss {avg:.4f} RSS {rss_mb():.0f} MB "
-                        f"MPS {torch.mps.current_allocated_memory()/1e9:.2f}GB {elapsed:.0f}s",
+                        f"{memory_note} {elapsed:.0f}s",
                         flush=True,
                     )
                     if rss_mb() > args.memory_budget_mb:
