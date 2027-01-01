@@ -14,6 +14,7 @@
       dashboard: ["Dashboard", "Everything local: write, check, paraphrase, detect and ship"],
       paraphrase: ["Paraphraser", "QuillBot-style modes with synonyms, strength and local streaming"],
       humanizer: ["Humanizer Lab", "Selective edits with your specialised checkpoint"],
+      clever: ["Clever AI widget", "Embed your own Clever AI Humanizer widget and open their paraphraser"],
       detector: ["AI Detector", "Overall AI probability with underlined spans and sentence scores"],
       grammar: ["Grammar Checker", "Spelling, agreement, punctuation and clarity — with one-click fixes"],
       summarizer: ["Summarizer", "Extractive summaries with keyword and sentence evidence"],

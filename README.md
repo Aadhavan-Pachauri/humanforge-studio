@@ -146,11 +146,16 @@ weights are never modified.
 **Double runs / multi-pass:** for T5 and BART, each section generates a sampled
 and a deterministic draft (two passes = up to four drafts), rejects drafts that
 are cut off mid-sentence, change numbers/URLs/quotes, add attribution phrases
-such as "studies have shown", or keep less than 60% of the source's meaning,
-and returns the draft with the lowest local detector score. `Passes` in the UI
-(1–3, default 2) repeats the model on its own best draft. Open Humanizer 4B
-ignores `passes` because it already drafts four candidates with different
-prompts.
+such as "studies have shown", keep less than 60% of the source's meaning, or
+are near-copies (under 15% word-level change for passages of 12+ words). A
+near-copy rejection triggers two extra sampled retries at a slightly higher
+temperature; if every draft is still a near-copy, the original section is kept
+with a visible "almost identical" warning instead of returning a one-word
+edit. The lowest-scoring valid draft by the local detector is returned.
+`Passes` in the UI (1–3, default 2) repeats the model on its own best draft;
+with 1 pass the sampled + deterministic drafts plus the near-copy retries still
+apply. Open Humanizer 4B ignores `passes` because it already drafts four
+candidates with different prompts.
 
 **Measured on this Mac (M3, 8 GB), local e5-small detector at sensitivity 0.50:**
 - `danibor/flan-t5-base-humanizer`, 2-pass double run:
@@ -219,6 +224,27 @@ and formatting still need review.
 `scripts/finetune_t5_humanizer.py` is a separate optional training tool; its
 smoke run peaked at 408 MB RSS and skipped 2/128 over-length pairs rather than
 truncating. It is not used automatically by any UI option.
+
+### Clever AI widget page (`#/clever`)
+
+Clever AI Humanizer (`cleverhumanizer.ai`) offers free **embeddable widgets**
+(iframe/script) for sites you control, while its public **API is waitlist-only**
+(“coming soon”; `POST /v1/detect` and `POST /v1/humanize`). HumanForge therefore
+adds a dedicated **Clever AI widget** page in the sidebar:
+
+- Create your own widget in your Clever account, copy the **iframe** snippet
+  (or its `https://cleverhumanizer.ai/...` URL), paste it on the page and save.
+  Only HTTPS URLs on `cleverhumanizer.ai` are accepted; the URL is stored
+  locally in `data/integrations.json` (`GET/PUT /api/integrations/clever`).
+- The page renders your widget in its own frame for **manual** use, keeps
+  Clever's “Powered by Clever” branding untouched, and links to their
+  humanizer, paraphraser, widget signup and API waitlist. Copy the humanized
+  text back into HumanForge manually if you want to run the Detector or further
+  edits on it.
+- HumanForge does **not** automate the widget, read inside its frame, harvest
+  its output as training data, inject scripts, or fake human typing to bypass
+  Clever's bot checks. Once Clever issues API keys, connect them through
+  “My endpoint” (`HUMANFORGE_HUMANIZER_URL`).
 
 ### AI detector and sensitivity
 

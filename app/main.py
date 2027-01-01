@@ -22,6 +22,7 @@ from app.core import (
     citations,
     document_jobs,
     history,
+    integrations,
     pdf_studio,
     settings_store,
     web_similarity,
@@ -288,6 +289,24 @@ def put_settings(payload: SettingsPatch) -> dict:
 def reset_settings(payload: dict | None = None) -> dict:
     keys = (payload or {}).get("keys")
     return {"values": settings_store.reset_values(keys)}
+
+
+# ----------------------------------------------------------------------
+# Third-party embeddable widget settings
+# ----------------------------------------------------------------------
+
+
+@app.get("/api/integrations/clever")
+def get_clever_widget() -> dict:
+    return integrations.get_clever()
+
+
+@app.put("/api/integrations/clever")
+def put_clever_widget(payload: dict) -> dict:
+    try:
+        return integrations.set_clever(str((payload or {}).get("url", "")))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # ----------------------------------------------------------------------

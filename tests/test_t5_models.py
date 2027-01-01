@@ -73,3 +73,65 @@ def test_seq2seq_completeness_check_catches_mid_sentence_cutoffs():
 def test_passes_default_is_one_for_api_and_ui_supplies_two():
     assert HumanizeOptions().passes == 1
     assert HumanizeOptions(passes=3).passes == 3
+
+
+def test_change_fraction_detects_one_word_edits():
+    from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+    src = "Regular exercise offers many benefits for physical and mental health, including better sleep and mood."
+    near = "Regular exercise provides many benefits for physical and mental health, including better sleep and mood."
+    far = "Working out regularly does a lot for your body and mind, and most people sleep better and feel calmer because of it."
+    assert Seq2SeqHumanizer._change_fraction(src, src) == 0.0
+    assert Seq2SeqHumanizer._change_fraction(src, near) < 0.15
+    assert Seq2SeqHumanizer._change_fraction(src, far) >= 0.15
+
+
+def test_one_pass_rejects_near_copy_and_retries_hotter(monkeypatch):
+    import types
+
+    from app.engines import seq2seq_humanizer as mod
+
+    engine = mod.Seq2SeqHumanizer("flan-t5-base-ft-humanizer")
+    src = "Regular exercise offers many benefits for physical and mental health, including better sleep and mood."
+    near = "Regular exercise provides many benefits for physical and mental health, including better sleep and mood."
+    far = "Working out regularly does a lot for your body and mind, and most people sleep better and feel calmer because of it."
+    calls = []
+
+    def fake_generate(text, options, *, greedy=False):
+        calls.append({"greedy": greedy, "temperature": round(float(options.temperature), 2)})
+        engine._last_truncated = False
+        return near if len(calls) <= 2 else far
+
+    monkeypatch.setattr(engine, "_generate", fake_generate)
+    monkeypatch.setattr(engine, "_score_detector", lambda text: None)
+    monkeypatch.setattr(mod, "score_meaning", lambda a, b: types.SimpleNamespace(score=0.9))
+    options = HumanizeOptions(passes=1, temperature=0.9, top_p=0.92)
+    out, info = engine._rewrite_chunk(src, options, None, 0, 1)
+    assert out == far
+    # The second near-copy is identical, so it is deduped before the change check.
+    assert info["rejections"].get("too_close") == 1
+    assert len(calls) == 3
+    assert calls[-1] == {"greedy": False, "temperature": 1.0}
+    assert info["chosen_changed"] >= 0.15
+
+
+def test_one_pass_keeps_original_when_every_draft_is_a_near_copy(monkeypatch):
+    import types
+
+    from app.engines import seq2seq_humanizer as mod
+
+    engine = mod.Seq2SeqHumanizer("flan-t5-base-ft-humanizer")
+    src = "Regular exercise offers many benefits for physical and mental health, including better sleep and mood."
+    near = "Regular exercise provides many benefits for physical and mental health, including better sleep and mood."
+
+    def fake_generate(text, options, *, greedy=False):
+        engine._last_truncated = False
+        return near
+
+    monkeypatch.setattr(engine, "_generate", fake_generate)
+    monkeypatch.setattr(engine, "_score_detector", lambda text: None)
+    monkeypatch.setattr(mod, "score_meaning", lambda a, b: types.SimpleNamespace(score=0.9))
+    out, info = engine._rewrite_chunk(src, HumanizeOptions(passes=1), None, 0, 1)
+    assert out == src
+    assert info["note"] == "too_close"
+    assert info["generated"] == 4  # sampled + greedy, then two hotter retries

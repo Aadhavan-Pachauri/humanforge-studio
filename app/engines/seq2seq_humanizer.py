@@ -231,6 +231,17 @@ class Seq2SeqHumanizer(HumanizerEngine):
             return ""
         return text[: ends[-1].end()].strip()
 
+    @staticmethod
+    def _change_fraction(source: str, text: str) -> float:
+        """Word-level change fraction (0 = identical, 1 = completely different)."""
+        from difflib import SequenceMatcher
+
+        a = re.findall(r"[A-Za-z0-9\u2019'-]+", source.lower())
+        b = re.findall(r"[A-Za-z0-9\u2019'-]+", text.lower())
+        if not a and not b:
+            return 0.0
+        return 1.0 - SequenceMatcher(None, a, b, autojunk=False).ratio()
+
     def _rewrite_chunk(
         self, source: str, options: HumanizeOptions, progress: ProgressFn | None,
         index: int, total: int,
@@ -248,6 +259,53 @@ class Seq2SeqHumanizer(HumanizerEngine):
         pool: list[dict] = []
         seen: set[str] = set()
         current_input = source
+        # Reject near-copies so a "humanize" run cannot hand back text with one
+        # or two words changed. Short passages are exempt (any edit matters).
+        min_change = 0.15 if words >= 12 else 0.0
+
+        def consider(candidate: str, greedy: bool, pass_no: int) -> dict | None:
+            info["generated"] += 1
+            text = candidate.strip()
+            key = text.lower()
+            if not text or key in seen or len(text.split()) < 3:
+                return None
+            seen.add(key)
+            if self._last_truncated:
+                info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
+                return None
+            if not self._ends_complete(source, text):
+                # Some checkpoints (e.g. textsightai/humanizer-t5-base) stop
+                # mid-word even at EOS. Keep only the complete sentences
+                # before that and let the fact/meaning guards judge them.
+                trimmed = self._trim_to_last_sentence(text)
+                if not trimmed:
+                    info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
+                    return None
+                text = trimmed
+            if options.keep_structure:
+                text = structural_integrity(source, text)
+            text = grammar_repair(text, source)
+            if options.preserve_entities and (
+                not self._fact_safe(source, text) or added_attributions(source, text)
+            ):
+                info["rejections"]["facts"] = info["rejections"].get("facts", 0) + 1
+                return None
+            if min_change and self._change_fraction(source, text) < min_change:
+                info["rejections"]["too_close"] = info["rejections"].get("too_close", 0) + 1
+                return None
+            meaning = float(score_meaning(source, text).score)
+            if meaning < 0.60 or len(text.split()) < max(3, int(words * 0.35)):
+                info["rejections"]["meaning"] = info["rejections"].get("meaning", 0) + 1
+                return None
+            det = self._score_detector(text)
+            chosen = {
+                "text": text, "detector": det, "meaning": round(meaning, 3),
+                "pass": pass_no, "greedy": greedy,
+                "changed": round(self._change_fraction(source, text), 3),
+            }
+            pool.append(chosen)
+            return chosen
+
         for pass_index in range(passes):
             if progress:
                 progress({
@@ -266,42 +324,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
             else:
                 modes = (True, False)
             for greedy in modes:
-                candidate = self._generate(current_input, options, greedy=greedy)
-                info["generated"] += 1
-                text = candidate.strip()
-                key = text.lower()
-                if not text or key in seen or len(text.split()) < 3:
-                    continue
-                seen.add(key)
-                if self._last_truncated:
-                    info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
-                    continue
-                if not self._ends_complete(source, text):
-                    # Some checkpoints (e.g. textsightai/humanizer-t5-base) stop
-                    # mid-word even at EOS. Keep only the complete sentences
-                    # before that and let the fact/meaning guards judge them.
-                    trimmed = self._trim_to_last_sentence(text)
-                    if not trimmed:
-                        info["rejections"]["truncated"] = info["rejections"].get("truncated", 0) + 1
-                        continue
-                    text = trimmed
-                if options.keep_structure:
-                    text = structural_integrity(source, text)
-                text = grammar_repair(text, source)
-                if options.preserve_entities and (
-                    not self._fact_safe(source, text) or added_attributions(source, text)
-                ):
-                    info["rejections"]["facts"] = info["rejections"].get("facts", 0) + 1
-                    continue
-                meaning = float(score_meaning(source, text).score)
-                if meaning < 0.60 or len(text.split()) < max(3, int(words * 0.35)):
-                    info["rejections"]["meaning"] = info["rejections"].get("meaning", 0) + 1
-                    continue
-                det = self._score_detector(text)
-                pool.append({
-                    "text": text, "detector": det, "meaning": round(meaning, 3),
-                    "pass": pass_index + 1, "greedy": greedy,
-                })
+                consider(self._generate(current_input, options, greedy=greedy), greedy, pass_index + 1)
             if not pool:
                 break
             # Next pass rewrites the best draft by detector score (tie: meaning).
@@ -314,6 +337,25 @@ class Seq2SeqHumanizer(HumanizerEngine):
             )
             current_input = best_so_far["text"]
 
+        # If the only drafts were near-copies (typical of one pass with the
+        # lightly-trained base checkpoint), push harder with two extra samples
+        # at a slightly higher temperature before giving up.
+        if not pool and info["rejections"].get("too_close"):
+            hotter = options.model_copy(update={
+                "temperature": min(1.15, max(0.95, float(options.temperature) + 0.1)),
+                "top_p": min(0.98, max(0.92, float(options.top_p))),
+            })
+            for attempt in range(2):
+                if progress:
+                    progress({
+                        "type": "phase", "phase": "humanizing",
+                        "message": f"Section {index + 1}/{total}: stronger retry {attempt + 1}/2 with {self.name}",
+                        "done": index, "total": total,
+                    })
+                consider(self._generate(source, hotter, greedy=False), False, 1)
+                if pool:
+                    break
+
         if not pool:
             reasons = info["rejections"]
             if reasons.get("truncated"):
@@ -322,6 +364,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 info["note"] = "facts"
             elif reasons.get("meaning"):
                 info["note"] = "meaning"
+            elif reasons.get("too_close"):
+                info["note"] = "too_close"
             else:
                 info["note"] = "empty"
             return source, info
@@ -337,8 +381,9 @@ class Seq2SeqHumanizer(HumanizerEngine):
         info["chosen_detector"] = best["detector"]
         info["chosen_pass"] = best["pass"]
         info["chosen_meaning"] = best["meaning"]
+        info["chosen_changed"] = best["changed"]
         info["candidates"] = [
-            {"detector": c["detector"], "pass": c["pass"], "greedy": c["greedy"], "meaning": c["meaning"]}
+            {"detector": c["detector"], "pass": c["pass"], "greedy": c["greedy"], "meaning": c["meaning"], "changed": c["changed"]}
             for c in pool
         ]
         return best["text"], info
@@ -385,6 +430,10 @@ class Seq2SeqHumanizer(HumanizerEngine):
             elif info.get("note") == "meaning":
                 self.last_warnings.append(
                     f"Section {i + 1}: drafts dropped or altered too much of the meaning, so the original wording was kept."
+                )
+            elif info.get("note") == "too_close":
+                self.last_warnings.append(
+                    f"Section {i + 1}: every draft was almost identical to the original, so it was kept. Try Passes=2 or a higher edit strength."
                 )
             elif info.get("note") == "empty":
                 self.last_warnings.append(
