@@ -14,7 +14,7 @@ import threading
 import time
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as VERSION
@@ -55,14 +55,26 @@ app = FastAPI(title="HumanForge Studio", version=VERSION, docs_url="/api/docs", 
 # scripts/colab_setup.sh), every /api call must carry the matching
 # X-HumanForge-Token header. /api/health stays open for quick liveness checks.
 _CLOUD_TOKEN = os.environ.get("HUMANFORGE_CLOUD_TOKEN", "").strip()
+_CLOUD_COOKIE = "hf_cloud_token"
 
 
 @app.middleware("http")
 async def cloud_token_guard(request: Request, call_next):
     if _CLOUD_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        if request.headers.get("x-humanforge-token") != _CLOUD_TOKEN:
-            return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-HumanForge-Token header."})
+        provided = request.headers.get("x-humanforge-token") or request.cookies.get(_CLOUD_COOKIE)
+        if provided != _CLOUD_TOKEN:
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-HumanForge-Token header. Visit /unlock?token=... once in your browser to unlock this box."})
     return await call_next(request)
+
+
+@app.get("/unlock")
+def unlock_cloud_box(token: str = ""):
+    """One browser visit unlocks the UI on a token-protected cloud box."""
+    if _CLOUD_TOKEN and token != _CLOUD_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid unlock token.")
+    response = RedirectResponse("/", status_code=302)
+    response.set_cookie(_CLOUD_COOKIE, token or "open", max_age=7 * 24 * 3600, samesite="lax")
+    return response
 
 
 @app.exception_handler(ModelNotReady)
