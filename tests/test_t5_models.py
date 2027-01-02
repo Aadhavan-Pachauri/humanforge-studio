@@ -10,7 +10,7 @@ from app.schemas import HumanizeOptions, HumanizeRequest
 
 
 def test_request_accepts_t5_base_models_and_passes():
-    for model in ("auto", "flan-t5-base-style", "style-stack", "flan-t5-base-cc", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
+    for model in ("auto", "flan-t5-base-style", "style-stack", "flan-t5-base-focus", "flan-t5-base-gan", "flan-t5-base-remote", "flan-t5-base-cc", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
         req = HumanizeRequest(text="Some text to rewrite.", model=model, options={"passes": 2})
         assert req.model == model
         assert req.options.passes == 2
@@ -35,6 +35,9 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-ft"] == "flan-t5-base-ft-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-cc"] == "flan-t5-base-cc-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-style"] == "flan-t5-base-style-humanizer"
+    assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-focus"] == "flan-t5-base-focus-humanizer"
+    assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-gan"] == "flan-t5-base-gan-humanizer"
+    assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-remote"] == "flan-t5-base-remote-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["textsight-t5-base"] == "t5-base-humanizer"
 
 

@@ -206,6 +206,64 @@ flan-t5-base-style-humanizer:
     style-humanizer-t5-base-remote (underfit first pass). Saved under
     data/finetuned/style-humanizer-t5-base.
 
+
+flan-t5-base-focus-humanizer:
+  id: ""
+  name: "T5-base Humanizer (Focus-1: 118-pair remote SFT)"
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  style_conditioned: true
+  local_path: data/finetuned/style-humanizer-t5-base-focus
+  notes: >
+    Focused remote-rewrite SFT checkpoint: 118 LLM-rewrite pairs x12 + 250
+    style replay rows = 1,666 rows, 1,661 steps, lr 2e-4. Held-out eval:
+    strength 100 word change 0.472 (median 0.471, 30% meet the 0.50 floor),
+    meaning 0.696, detector 0.830 -> 0.665 (delta -0.164, better 10/10);
+    strength 70 change 0.426, meaning 0.706, detector 0.699 -> 0.420.
+
+flan-t5-base-gan-humanizer:
+  id: ""
+  name: "T5-base Humanizer (GAN adversarial, 2 rounds)"
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  style_conditioned: true
+  local_path: data/finetuned/gan-humanizer-t5-base
+  notes: >
+    Generator checkpoint from scripts/train_gan_adversarial.py: 2 rounds,
+    24 prompts per round (12 paraphrase val pairs + 12 RAID AI training
+    docs), 48 SFT steps per round on discriminator-rewarded drafts (r=64
+    LoRA from style v2). Held-out check: strength 100 change 0.323, meaning
+    0.730, detector 0.821 -> 0.725.
+
+flan-t5-base-remote-humanizer:
+  id: ""
+  name: "T5-base Humanizer (Remote SFT v1, experimental)"
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  style_conditioned: true
+  local_path: data/finetuned/style-humanizer-t5-base-remote
+  notes: >
+    First remote-rewrite SFT pass: 118 LLM-rewrite pairs x4 + 680 style
+    replay rows = 1,152 rows, 1,134 steps, lr 1e-4. Underfit: held-out
+    strength 100 word change 0.319, meaning 0.790. Kept for comparison.
 t5-base-humanizer:
   id: textsightai/humanizer-t5-base
   name: T5-base Humanizer (textsightai)

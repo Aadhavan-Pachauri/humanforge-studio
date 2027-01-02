@@ -70,7 +70,13 @@ async def cloud_token_guard(request: Request, call_next):
         provided = request.headers.get("x-humanforge-token") or request.cookies.get(_CLOUD_COOKIE)
         if provided != _CLOUD_TOKEN:
             return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-HumanForge-Token header. Visit /unlock?token=... once in your browser to unlock this box."})
-    return await call_next(request)
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        # Never let browsers keep stale UI JS/CSS after an update (model lists live there).
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @app.get("/unlock")
@@ -104,6 +110,9 @@ _MODEL_TO_SEQ2SEQ = {
     "flan-t5-base": "flan-t5-base-humanizer",
     "flan-t5-base-ft": "flan-t5-base-ft-humanizer",
     "flan-t5-base-style": "flan-t5-base-style-humanizer",
+    "flan-t5-base-focus": "flan-t5-base-focus-humanizer",
+    "flan-t5-base-gan": "flan-t5-base-gan-humanizer",
+    "flan-t5-base-remote": "flan-t5-base-remote-humanizer",
     "flan-t5-base-cc": "flan-t5-base-cc-humanizer",
     "textsight-t5-base": "t5-base-humanizer",
 }
@@ -128,6 +137,9 @@ _AUTO_MODEL_ORDER = (
 )
 _SEQ2SEQ_KEYS = (
     "flan-t5-base-style-humanizer",
+    "flan-t5-base-focus-humanizer",
+    "flan-t5-base-gan-humanizer",
+    "flan-t5-base-remote-humanizer",
     "flan-t5-base-cc-humanizer",
     "flan-t5-base-ft-humanizer",
     "flan-t5-base-humanizer",
@@ -297,7 +309,7 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
             else:
                 raise ModelNotReady(
                     f"Unknown humanizer model: {resolved}",
-                    "Choose auto, flan-t5-base-style, flan-t5-base-cc, flan-t5-base-ft, style-stack, stack, rnn, flan-t5-base, textsight-t5-base, t5, bart, open4b, 12b or configured.",
+                    "Choose auto, flan-t5-base-style, style-stack, flan-t5-base-focus, flan-t5-base-gan, flan-t5-base-remote, flan-t5-base-cc, flan-t5-base-ft, stack, rnn, flan-t5-base, textsight-t5-base, t5, bart, open4b, 12b or configured.",
                 )
             # RAM: evict every previously loaded humanizer so only one stays in memory.
             removed_models = set()
