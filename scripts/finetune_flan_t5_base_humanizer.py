@@ -218,6 +218,7 @@ def main() -> int:
     ap.add_argument("--device", default="auto", choices=["auto", "cpu", "mps"])
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--max-examples", type=int, default=0)
+    ap.add_argument("--max-steps", type=int, default=0, help="Stop after this many optimizer steps (0 = full epoch)")
     ap.add_argument("--no-checkpointing", action="store_true")
     args = ap.parse_args()
 
@@ -292,6 +293,8 @@ def main() -> int:
         batches = length_bucketed_batches(train_ex, args.token_budget, args.max_batch, rng)
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.01)
         steps_per_epoch = max(1, math.ceil(len(batches) / max(1, args.grad_accum)))
+        if args.max_steps:
+            steps_per_epoch = min(steps_per_epoch, args.max_steps)
         sched = get_linear_schedule_with_warmup(
             opt, num_warmup_steps=max(1, steps_per_epoch // 20), num_training_steps=steps_per_epoch,
         )
@@ -319,12 +322,16 @@ def main() -> int:
                         mps_note = f" MPS {torch.mps.current_allocated_memory() / 1e9:.2f}GB"
                     print(
                         f"epoch {epoch+1} step {step}/{steps_per_epoch} loss {running/max(1,seen):.4f} "
-                        f"RSS {rss_mb():.0f} MB{mps_note} {elapsed:.0f}s (~{rate:.1f}s/step, eta {(steps_per_epoch-step)*rate:.0f}s)",
+                        f"RSS {rss_mb():.0f} MB{mps_note} {elapsed:.0f}s (~{rate:.2f}s/step, eta {(steps_per_epoch-step)*rate:.0f}s)",
                         flush=True,
                     )
                     if rss_mb() > args.memory_budget_mb:
                         print(f"ABORT: RSS {rss_mb():.0f} MB exceeded budget {args.memory_budget_mb} MB", file=sys.stderr)
                         return 1
+                if args.max_steps and step >= args.max_steps:
+                    break
+            if args.max_steps and step >= args.max_steps:
+                break
         if micro % max(1, args.grad_accum) != 0:
             opt.step()
             sched.step()
