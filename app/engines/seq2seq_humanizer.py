@@ -206,7 +206,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
         if greedy or temperature <= 0.1:
             gen_kwargs.update(
                 do_sample=False,
-                num_beams=2 if options.strength < 50 else 4,
+                num_beams=2,  # beam-4 was ~1.4x slower for no independent-detector gain after cadence
                 early_stopping=True,
             )
         else:
@@ -226,7 +226,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
             retry_kwargs = {
                 "max_new_tokens": min(512, used_max + max(64, used_max // 2)),
                 "no_repeat_ngram_size": 3,
-                "num_beams": 4,
+                "num_beams": 2,
                 "do_sample": False,
                 "early_stopping": True,
             }

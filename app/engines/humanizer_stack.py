@@ -49,6 +49,9 @@ class HumanizerStack(Seq2SeqHumanizer):
     FLUENCY_TOLERANCE = 0.6
     # Crude difflib meaning floor; subclasses (e.g. the RNN refiner) may relax it.
     MEANING_FLOOR = 0.60
+    # If a valid draft already scores this low on the independent ChatGPT detector, stop
+    # generating more drafts (huge latency win: usually 1 T5 call + cadence).
+    EARLY_STOP_ALT = 0.02
     def __init__(self, key: str = "flan-t5-base-ft-humanizer"):
         super().__init__(key)
         self.name = f"Humanizer Stack (SFT + cadence + critic · {key})"
@@ -160,7 +163,7 @@ class HumanizerStack(Seq2SeqHumanizer):
                 "cadence_bonus": cadence_bonus(candidate),
                 "cadence_metrics": cadence_metrics(candidate),
                 "cadence_edited": is_cadence,
-                "fluency": self._fluency_nll(source, candidate),
+                "fluency": None,  # computed lazily/no longer scored per draft (speed)
                 "stage": stage,
                 "round": round_no,
             })
@@ -224,10 +227,10 @@ class HumanizerStack(Seq2SeqHumanizer):
             pool = eligible or cands
             if all(c.get("alt_detector") is not None for c in pool):
                 # With the independent detector available, treat candidates within
-                # 0.05 probability of the best as tied on human-likeness and pick
+                # 0.01 probability of the best as tied on human-likeness and pick
                 # the one with the largest rewrite instead of the shortest draft.
                 best = min(rank_score(c) for c in pool)
-                near = [c for c in pool if rank_score(c) <= best + 0.05]
+                near = [c for c in pool if rank_score(c) <= best + 0.01]
                 return max(near, key=lambda c: (c.get("changed", 0.0), -rank_score(c), c["cadence_bonus"], c["meaning"]))
             # No independent detector: keep the largest-change draft rather than a near-copy.
             return min(pool, key=lambda c: (-c.get("changed", 0.0), rank_score(c), -c["cadence_bonus"], -c["meaning"]))
@@ -270,6 +273,21 @@ class HumanizerStack(Seq2SeqHumanizer):
             info["generated"] += 1
             self._consider(raw, source, options, pool, seen, info["rejections"], round_no=round_no)
 
+        min_early_change = max(0.20, self._active_strength_floor * 0.60)
+
+        def early_stop_ok() -> bool:
+            for c in pool:
+                alt = c.get("alt_detector")
+                if (
+                    alt is not None
+                    and alt <= self.EARLY_STOP_ALT
+                    and c.get("changed", 0.0) >= min_early_change
+                    and c.get("meaning", 0.0) >= self.MEANING_FLOOR
+                ):
+                    return True
+            return False
+
+        stopped_early = False
         for round_no in range(1, passes + 1):
             if progress:
                 progress({
@@ -279,18 +297,27 @@ class HumanizerStack(Seq2SeqHumanizer):
                 })
             current = source if not pool else self._pick(pool)["text"]
             if round_no == 1:
-                # 1) beam draft, 2) base-temperature sample, 3) hotter sample.
+                # 1) beam draft (+ cadence), stop immediately on a near-zero independent score.
                 draft(current, greedy=True)
-                draft(current, greedy=False, temperature=max(0.85, base_temp))
-                draft(current, greedy=False, temperature=min(1.15, max(0.95, base_temp + 0.2)))
+                stopped_early = early_stop_ok()
+                if not stopped_early:
+                    draft(current, greedy=False, temperature=max(0.85, base_temp))
+                    stopped_early = early_stop_ok()
+                if not stopped_early:
+                    draft(current, greedy=False, temperature=min(1.15, max(0.95, base_temp + 0.2)))
+                    stopped_early = early_stop_ok()
                 # If every draft so far is a near-copy, push once more before giving up.
-                if not pool and info["rejections"].get("too_close"):
+                if not stopped_early and not pool and info["rejections"].get("too_close"):
                     draft(source, greedy=False, temperature=1.15)
             else:
                 draft(current, greedy=True)
-                draft(current, greedy=False, temperature=min(1.1, max(0.85, base_temp)))
-            if not pool and round_no == 1:
+                stopped_early = early_stop_ok()
+                if not stopped_early:
+                    draft(current, greedy=False, temperature=min(1.1, max(0.85, base_temp)))
+                    stopped_early = early_stop_ok()
+            if stopped_early or (not pool and round_no == 1):
                 break
+        info["early_stopped"] = stopped_early
 
         if not pool:
             reasons = info["rejections"]
