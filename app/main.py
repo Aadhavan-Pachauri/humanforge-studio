@@ -137,6 +137,7 @@ _AUTO_MODEL_ORDER = (
 )
 _SEQ2SEQ_KEYS = (
     "flan-t5-base-style-humanizer",
+    "stack2-humanizer",
     "flan-t5-base-focus-humanizer",
     "flan-t5-base-gan-humanizer",
     "flan-t5-base-remote-humanizer",
@@ -260,10 +261,10 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                     "Humanizer Stack needs the custom SFT T5-base copy first.",
                     "Train it with scripts/build_humanizer_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py.",
                 )
-            if resolved == "style-stack" and mode != "mock" and not seq_ready["flan-t5-base-style-humanizer"]:
+            if resolved == "style-stack" and mode != "mock" and not seq_ready["stack2-humanizer"]:
                 raise ModelNotReady(
-                    "Humanizer Stack v2 needs the style SFT model first.",
-                    "Train it with scripts/build_style_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py --init-from data/finetuned/change-humanizer-t5-base.",
+                    "Humanizer Stack v2 needs its reversed-SFT copy (stack2-humanizer) first.",
+                    "Train/restore data/finetuned/stack2-humanizer-t5-base (scripts/build_reversed_rewrite_sft.py + scripts/finetune_flan_t5_base_humanizer.py).",
                 )
             if resolved == "rnn" and mode != "mock" and not rnn_ready:
                 raise ModelNotReady(
@@ -284,7 +285,7 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
                 else:
                     from app.engines.humanizer_stack import HumanizerStack
 
-                    humanizer = HumanizerStack("flan-t5-base-style-humanizer")
+                    humanizer = HumanizerStack("stack2-humanizer")
             elif resolved == "rnn":
                 if mode == "mock":
                     humanizer = registry.build_engines()[0]

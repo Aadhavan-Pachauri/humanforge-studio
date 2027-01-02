@@ -12,9 +12,9 @@
       `<option value="${value}"${available(flag) ? "" : " disabled"}>${label}${available(flag) || !flag ? "" : " — not available"}</option>`;
     const modelOptions = [
       `<option value="auto">Auto (best available)</option>`,
-      opt("flan-t5-base-style", "T5-base · Focus-2 · style + remote SFT (best rewrite)", "flan_t5_base_style_downloaded"),
-      opt("style-stack", "Humanizer Stack v2 · Focus-2 drafts + cadence + critic", "flan_t5_base_style_downloaded"),
-      opt("flan-t5-base-focus", "T5-base · Focus-1 · remote SFT (better meaning)", "flan_t5_base_focus_downloaded"),
+      opt("flan-t5-base-style", "T5-base · Style v2 · clean rewrite (default)", "flan_t5_base_style_downloaded"),
+      opt("style-stack", "Humanizer Stack v2 · reversed-SFT copy + cadence + critic", "stack2_downloaded"),
+      opt("flan-t5-base-focus", "T5-base · Focus-1 · remote SFT (experimental)", "flan_t5_base_focus_downloaded"),
       opt("flan-t5-base-gan", "T5-base · GAN adversarial (2 rounds)", "flan_t5_base_gan_downloaded"),
       opt("flan-t5-base-remote", "T5-base · Remote SFT v1 (experimental)", "flan_t5_base_remote_downloaded"),
       opt("flan-t5-base-cc", "T5-base · change-conditioned SFT (strength 0→100%)", "flan_t5_base_cc_downloaded"),

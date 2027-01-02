@@ -228,6 +228,7 @@ def model_readiness() -> dict:
         "mode": engine_mode(),
         "humanizer_downloaded": bool(by_key.get("humanizer", {}).get("downloaded")),
         "flan_t5_base_style_downloaded": _downloaded("flan-t5-base-style-humanizer"),
+        "stack2_downloaded": _downloaded("stack2-humanizer"),
         "flan_t5_base_focus_downloaded": _downloaded("flan-t5-base-focus-humanizer"),
         "flan_t5_base_gan_downloaded": _downloaded("flan-t5-base-gan-humanizer"),
         "flan_t5_base_remote_downloaded": _downloaded("flan-t5-base-remote-humanizer"),

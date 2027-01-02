@@ -415,6 +415,33 @@ short example took 6.3 s and correctly rejected a round whose reward
 
 ### Keyless remote-API rewrite SFT (`scripts/generate_remote_rewrite_sft.py`)
 
+> **Correction (Jan 2, evening):** The first remote pass below used **AI
+> inputs → external-LLM rewrite targets**. That was the wrong orientation in
+> spirit: targets were LLM-written, not human. It was briefly promoted as
+> Focus-2, then rolled back after a user’s 181-word output had broken grammar
+> (“not simply a setback by more compute power”, “push it up”) and scored
+> **99% AI on an external (QuillBot-style) detector**. **Current default:
+> clean Style v2** (`data/finetuned/style-humanizer-t5-base`; `auto`). The
+> correctly reversed pipeline is now `scripts/build_reversed_rewrite_sft.py`:
+> **human text H → keyless AI 100% rewrite A → training pair input = A, target
+> = H**, with the symmetric change % stored. 233 human inputs (goHumanize,
+> jialinyyzz, SciDet human references, clean RAID human docs) → 233 AI rewrites
+> → **81 accepted pairs** (73 train / 8 val; median change **0.723**; control
+> 100: 14, 70: 67; lengths 0.58–1.50; entities and proper names preserved).
+> The reversed SFT was run on a dedicated copy for **Humanizer Stack v2**:
+> `data/finetuned/stack2-humanizer-t5-base` (registered as `stack2-humanizer`;
+> `style-stack` uses it). Mix: 73 reversed pairs ×12 + 540 style replay =
+> 1,416 rows, 1,401 steps, lr 2e-4, 12.6 min, peak RSS 934 MB. Reversed-val
+> eval (8 rows): control 70 change 0.506 (floor 0.40 met 100%), meaning 0.697,
+> local detector 0.508 → 0.381; control 100 change 0.461, meaning 0.720,
+> detector 0.566 → 0.327. On generic Style-v2 held-out rows: strength 100
+> change 0.350, meaning 0.794, detector Δ −0.035. Live check on the 181-word
+> AI passage (style-stack, reversed copy, 2 rounds): 55% change, local
+> detector 0.837 → 0.756, with some garbled phrasing — **not a clean fix for
+> external detectors**. The clean Style-v2 `auto` on the same passage gave
+> 45.4% change and local detector 0.837 → 0.433 (with occasional repeated-
+> phrase artifacts). No external-detector bypass is claimed.
+
 To push Edit strength 100 further, a resumable data pipeline collects
 high-change rewrites from anonymous public LLM endpoints and teaches the local
 T5 humanizer to imitate that rewrite strength. **The targets are LLM-written
@@ -473,9 +500,10 @@ targets came from AI Horde Qwen4-35B (242) and free.ai qwen7b (5).
 3. *Focus-2 refinement* mixes all **222 train pairs ×7 + 270 replay = 1,824
    rows** (control 100: 459, 70: 993, 50: 362, 30: 10), continues from the
    focus-1 adapter for one epoch (1,818 steps, lr 1e-4, 21.5 min, peak RSS
-   908 MB) and is **promoted as the current style checkpoint**
-   (`data/finetuned/style-humanizer-t5-base`; trained adapter
-   `data/finetuned/style-lora-r64-focus2`). Held-out style rows (10 per
+   908 MB) and was briefly promoted, then **rolled back to an experimental
+   backup** (`data/finetuned/style-humanizer-t5-base-focus2`; adapter
+   `style-lora-r64-focus2`) after grammar errors and an external detector
+   result of 99% AI. Held-out style rows (10 per
    bucket): strength 100 **mean change 0.488** (median 0.52, **50% meet the
    0.50 floor**), meaning 0.675, detector 0.830 → 0.738 (Δ −0.092, better
    10/10), AI-typical words 0.5 → 0.0, complete 10/10; strength 70 change
@@ -488,7 +516,7 @@ targets came from AI Horde Qwen4-35B (242) and free.ai qwen7b (5).
    `style-humanizer-t5-base-v1`, focus-1 at `style-humanizer-t5-base-focus`,
    underfit first remote pass at `style-humanizer-t5-base-remote`.
 
-**Live API check with focus-2 promoted (`auto` = style SFT, strength 100):**
+**Live API check during the brief focus-2 rollout (later rolled back; kept for history):**
 
 - “Artificial intelligence is rapidly becoming a fundamental technology to
   transform modern global infrastructure.” — 1 pass: 44% word change with the

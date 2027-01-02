@@ -41,6 +41,7 @@ def test_gan_arena_api_and_memory_telemetry(monkeypatch):
     assert system.status_code == 200
     mem = system.json().get("memory")
     assert mem is not None and "process_rss_mb" in mem and "loaded_humanizer_models" in mem
+    assert "stack2_downloaded" in system.json().get("readiness", {})
 
     text = (
         "Artificial intelligence is rapidly becoming a fundamental technology to transform modern "

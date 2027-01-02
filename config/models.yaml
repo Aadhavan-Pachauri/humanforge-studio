@@ -152,7 +152,7 @@ flan-t5-base-cc-humanizer:
 
 flan-t5-base-style-humanizer:
   id: ""
-  name: "T5-base Humanizer (style SFT: whole sentences + human words)"
+  name: "T5-base Humanizer (Style v2: whole sentences + human words)"
   role: selective-humanization
   backend: seq2seq
   params_b: 0.25
@@ -164,48 +164,55 @@ flan-t5-base-style-humanizer:
   style_conditioned: true
   local_path: data/finetuned/style-humanizer-t5-base
   notes: >
-    Style SFT copy built on change-humanizer-t5-base. Training mix (9,891
-    train / 678 held-out rows): 3,551 unique rows selected for whole-sentence
-    restructuring (control buckets 70/100) and human word choice (AI-typical
-    words in the input that the authentic human target does not use; lexicon
-    from Kobak et al. 2024 "Delving into ChatGPT usage", Liang et al. 2023 and
-    the RAID AI-vs-human frequency analysis in app/core/ai_vocab.py),
-    oversampled so control-100 rows are 2,720 of 9,891 (27.5%); 1,500
-    human-written whole-sentence simplification pairs from ASSET
-    (facebook/asset, validation split, CC BY-SA 4.0, Alva-Manchego et al.
-    ACL 2020, 200 test pairs held out); and 3,000 short whole-sentence
-    paraphrase pairs from humarin/chatgpt-paraphrases (OpenRAIL, ChatGPT
-    paraphrase targets tagged llm_paraphrase_target, 511 control-100 rows, 281
-    held out). Training used the expanded current LoRA: rank 64 / alpha 128,
-    target modules q,k,v,o,wo,wi_0,wi_1 (27.13M trainable, 2.94x the original
-    9.24M rank-32 adapter; the old style LoRA was reconstructed exactly from
-    the merged delta and expanded; adapter saved at
-    data/finetuned/style-lora-r64-trained), 2,800 steps at lr 2e-4, batch 1,
-    grad checkpointing, 28.1 min, peak RSS 838 MB, train loss 1.859. Held-out
-    style eval (10 rows each): control 100 mean word change 0.349 (median
-    0.399, 10% meet the 0.50 floor; v1 0.269, cc 0.199), meaning 0.738,
-    detector 0.83 -> 0.678 (better on 8/10); control 70 change 0.284, meaning
-    0.801, detector 0.699 -> 0.519. Input prefix extends the change-conditioned
-    instruction with: "Use plain, everyday human word choices; avoid
-    AI-sounding words such as \"delve\", \"leverage\", \"tapestry\" and
-    \"furthermore\"." Then refined on 247 high-change (median 0.699 word
-    change) LLM rewrites collected from keyless public endpoints (AI Horde
-    Qwen4-35B 242 pairs, free.ai qwen7b 5 pairs; scripts/generate_remote_rewrite_sft.py;
-    targets are LLM-written, tagged llm_target=true, not human text): 222 train
-    pairs x7 + 270 style replay = 1,824 rows (control 100: 459, 70: 993,
-    50: 362, 30: 10), 1,818 steps, lr 1e-4, 21.5 min, peak RSS 908 MB, from
-    the style-v2 expanded LoRA (adapter saved at
-    data/finetuned/style-lora-r64-focus2). Held-out eval (10 rows/bucket):
-    strength 100 mean change 0.488 (median 0.52, 50% meet the 50% floor;
-    style v2 0.349/10%), meaning 0.675, detector 0.83 -> 0.738 (delta -0.092,
-    better 10/10), AI-typical words 0.5 -> 0.0; strength 70 change 0.446
-    (70% floor), meaning 0.700, detector 0.699 -> 0.488 (delta -0.211,
-    better 10/10). Remote val (24 rows): 100 change 0.447, 70 0.439, 50
-    0.381. Backups: style-humanizer-t5-base-v1 and -v2; earlier remote
-    checkpoints style-humanizer-t5-base-focus (118-pair focus run) and
-    style-humanizer-t5-base-remote (underfit first pass). Saved under
-    data/finetuned/style-humanizer-t5-base.
+    Clean default style checkpoint (Style v2), restored after the aggressive
+    Focus-2/remote pass produced garbled output and still scored ~99% AI on an
+    external detector. Training mix: 3,551 unique rows selected for whole-
+    sentence restructuring (control buckets 70/100) and human word choice
+    (AI-typical-word lexicon from Kobak et al. 2024, Liang et al. 2023 and the
+    RAID frequency analysis in app/core/ai_vocab.py), oversampled so control-
+    100 rows are 2,720 of 9,891 (27.5%); 1,500 ASSET human-written
+    simplification pairs; 3,000 hard-filtered whole-sentence paraphrase pairs
+    from humarin/chatgpt-paraphrases (LLM targets, tagged). Expanded r=64 LoRA
+    (27.13M trainable), 2,800 steps, lr 2e-4, 28.1 min. Held-out style eval:
+    strength 100 mean change 0.349 (median 0.399, 10% meet the 0.50 floor),
+    meaning 0.738, local detector 0.83 -> 0.678 (delta -0.152); strength 70
+    change 0.284, meaning 0.801, detector 0.699 -> 0.519. Input prefix adds:
+    "Use plain, everyday human word choices; avoid AI-sounding words such as
+    \"delve\", \"leverage\", \"tapestry\" and \"furthermore\"." Live test
+    on a 181-word AI passage (auto, 2 passes): 45.4% change, local detector
+    0.837 -> 0.433, with occasional repeated-phrase artifacts. Backups:
+    style-humanizer-t5-base-v1 (r=32), -focus / -focus2 (remote LLM-rewrite
+    targets; experimental), -remote (underfit), -reversed (see below).
 
+stack2-humanizer:
+  id: ""
+  name: "Stack 2 draft model (reversed human->AI-rewrite SFT copy)"
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  style_conditioned: true
+  local_path: data/finetuned/stack2-humanizer-t5-base
+  notes: >
+    Dedicated copy for Humanizer Stack v2 (style-stack). Built from the clean
+    Style v2 starting point (expanded r=64 LoRA on change-humanizer-t5-base),
+    then reversed SFT per the corrected pipeline: 233 authentic human texts
+    were sent to keyless AI Horde Qwen4-35B with a 100% top-to-bottom rewrite
+    instruction; 81 high-change pairs passed filters (73 train / 8 val, median
+    word change 0.723, control 100: 14, 70: 67); training input = AI rewrite,
+    target = original human text. Mix: 73 reversed pairs x12 + 540 style
+    replay = 1,416 rows, 1,401 steps, lr 2e-4, 12.6 min, peak RSS 934 MB.
+    Eval (reversed val, 8 rows): control 70 change 0.506 (floor 100%), meaning
+    0.697, local detector 0.508 -> 0.381; control 100 change 0.461, meaning
+    0.720, detector 0.566 -> 0.327. Eval on generic Style-v2 held-out rows:
+    strength 100 change 0.350, meaning 0.794, detector delta -0.035. Target
+    is human text; do not claim external-detector bypass (QuillBot flagged the
+    earlier aggressive output at 99% AI). The clean default style checkpoint
+    is unchanged.
 
 flan-t5-base-focus-humanizer:
   id: ""
