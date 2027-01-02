@@ -30,6 +30,7 @@ from app.core.meaning import score_meaning
 from app.core.postprocess import (
     added_attributions,
     added_quotations,
+    added_repetitions,
     adds_persona,
     grammar_repair,
     structural_integrity,
@@ -52,6 +53,27 @@ class HumanizerStack(Seq2SeqHumanizer):
         super().__init__(key)
         self.name = f"Humanizer Stack (SFT + cadence + critic · {key})"
         self.used_engine = self.name
+        self._alt_failed = False
+        if key == "stack2-humanizer":
+            # Higher fidelity floor for the reversed-SFT copy; prevents the
+            # aggressive drafts from dropping source details.
+            self.MEANING_FLOOR = 0.70
+
+    def _score_alt_detector(self, text: str) -> float | None:
+        """Independent ChatGPT-RoBERTa probability (None if snapshot unavailable)."""
+        if getattr(self, "_alt_failed", False):
+            return None
+        try:
+            from app.engines.alt_detector import AltDetector
+
+            det = AltDetector.shared()
+            if det is None:
+                self._alt_failed = True
+                return None
+            return round(float(det.score(text)), 4)
+        except Exception:  # noqa: BLE001
+            self._alt_failed = True
+            return None
 
     def _fluency_nll(self, source: str, candidate: str) -> float | None:
         """Per-token NLL of candidate given source under the SFT model (lower = more fluent)."""
@@ -101,6 +123,9 @@ class HumanizerStack(Seq2SeqHumanizer):
             text = structural_integrity(source, text)
         text = grammar_repair(text, source)
         strength_floor = self.min_change_for(options)
+        if added_repetitions(source, text):
+            rejections["repetition"] = rejections.get("repetition", 0) + 1
+            return
 
         def evaluate(candidate: str, is_cadence: bool) -> None:
             key = candidate.lower()
@@ -124,9 +149,11 @@ class HumanizerStack(Seq2SeqHumanizer):
                 rejections["meaning"] = rejections.get("meaning", 0) + 1
                 return
             det = self._score_detector(candidate)
+            alt = self._score_alt_detector(candidate)
             pool.append({
                 "text": candidate,
                 "detector": det,
+                "alt_detector": alt,
                 "meaning": round(meaning, 3),
                 "changed": round(change, 3),
                 "meets_strength": change + 1e-9 >= strength_floor,
@@ -173,13 +200,23 @@ class HumanizerStack(Seq2SeqHumanizer):
                     -c["meaning"],
                 ),
             )
+        def rank_score(c: dict) -> float:
+            """Combine independent ChatGPT-RoBERTa (primary) with local e5 detector."""
+            alt = c.get("alt_detector")
+            det = c.get("detector")
+            if alt is not None and det is not None:
+                return 0.75 * float(alt) + 0.25 * float(det)
+            if alt is not None:
+                return float(alt)
+            return 1.0 if det is None else float(det)
+
         def choose(cands: list[dict]) -> dict:
             preferred = [c for c in cands if c.get("meets_strength")]
             if preferred:
-                return min(preferred, key=lambda c: (c["detector"], -c["cadence_bonus"], -c["meaning"]))
+                return min(preferred, key=lambda c: (rank_score(c), -c["cadence_bonus"], -c["meaning"]))
             # No draft reached the requested strength floor: keep the one with
             # the largest word change rather than a low-detector near-copy.
-            return min(cands, key=lambda c: (-c.get("changed", 0.0), c["detector"], -c["cadence_bonus"], -c["meaning"]))
+            return min(cands, key=lambda c: (-c.get("changed", 0.0), rank_score(c), -c["cadence_bonus"], -c["meaning"]))
 
         fluencies = [c["fluency"] for c in scored if c.get("fluency") is not None]
         if not fluencies:
@@ -199,9 +236,11 @@ class HumanizerStack(Seq2SeqHumanizer):
         source = source.strip()
         words = max(1, len(source.split()))
         source_score = self._score_detector(source)
+        source_alt = self._score_alt_detector(source)
         info: dict = {
             "index": index, "source_words": words, "passes": passes,
-            "source_detector": source_score, "generated": 0, "valid": 0,
+            "source_detector": source_score, "source_alt_detector": source_alt,
+            "generated": 0, "valid": 0,
             "rejections": {}, "stages": ["sft_draft", "cadence", "critic"],
         }
         pool: list[dict] = []
@@ -246,6 +285,8 @@ class HumanizerStack(Seq2SeqHumanizer):
                 info["note"] = "facts"
             elif reasons.get("meaning"):
                 info["note"] = "meaning"
+            elif reasons.get("repetition"):
+                info["note"] = "repetition"
             elif reasons.get("too_close"):
                 info["note"] = "too_close"
             else:
@@ -256,6 +297,7 @@ class HumanizerStack(Seq2SeqHumanizer):
         info["valid"] = len(pool)
         info["strength_floor"] = self.min_change_for(options)
         info["chosen_detector"] = best["detector"]
+        info["chosen_alt_detector"] = best.get("alt_detector")
         info["chosen_meaning"] = best["meaning"]
         info["chosen_changed"] = best["changed"]
         info["chosen_meets_strength"] = bool(best.get("meets_strength"))
@@ -267,7 +309,8 @@ class HumanizerStack(Seq2SeqHumanizer):
             info["note"] = "below_strength"
         info["candidates"] = [
             {
-                "detector": c["detector"], "meaning": c["meaning"], "changed": c["changed"],
+                "detector": c["detector"], "alt_detector": c.get("alt_detector"),
+                "meaning": c["meaning"], "changed": c["changed"],
                 "meets_strength": bool(c.get("meets_strength")),
                 "cadence_bonus": c["cadence_bonus"], "cadence_edited": c["cadence_edited"],
                 "fluency": c.get("fluency"), "round": c["round"],
@@ -284,8 +327,9 @@ class HumanizerStack(Seq2SeqHumanizer):
             "method_note": (
                 f"{self.name}: {passes} refinement round{'s' if passes != 1 else ''}; SFT drafts at several "
                 "temperatures, deterministic cadence edits (lead-ins, transitions, contractions, plain words, "
-                "safe sentence splits), then the Critic keeps the lowest local-detector draft among those "
-                "passing fact, invented-quote, persona, meaning and fluency checks."
+                "safe sentence splits), then the Critic keeps the draft with the lowest combined "
+                "ChatGPT-RoBERTa + local-detector score among those passing fact, invented-quote, "
+                "repetition, persona, meaning and fluency checks."
             ),
         }
         has_before = any(d.get("source_detector") is not None for d in details)
@@ -303,6 +347,11 @@ class HumanizerStack(Seq2SeqHumanizer):
             total_w = sum(weights)
             summary["detector_before"] = round(sum(v * w for v, w in zip(before, weights, strict=False)) / total_w, 4)
             summary["detector_after"] = round(sum(v * w for v, w in zip(after, weights, strict=False)) / total_w, 4)
+        alt_before = [d.get("source_alt_detector") for d in details if d.get("source_alt_detector") is not None]
+        alt_after = [d.get("chosen_alt_detector") for d in details if d.get("chosen_alt_detector") is not None]
+        if alt_before and alt_after:
+            summary["alt_detector_before"] = round(sum(alt_before) / len(alt_before), 4)
+            summary["alt_detector_after"] = round(sum(alt_after) / len(alt_after), 4)
         return summary
 
     def _selection_summary(self, details: list[dict], passes: int) -> dict:
@@ -349,6 +398,10 @@ class HumanizerStack(Seq2SeqHumanizer):
             elif info.get("note") == "meaning":
                 self.last_warnings.append(
                     f"Section {i + 1}: drafts dropped or altered too much of the meaning, so the original wording was kept."
+                )
+            elif info.get("note") == "repetition":
+                self.last_warnings.append(
+                    f"Section {i + 1}: drafts repeated words or phrases, so the original wording was kept."
                 )
                 parts.append(chunk.text)
             elif info.get("note") == "too_close":

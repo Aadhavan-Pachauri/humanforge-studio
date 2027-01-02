@@ -34,6 +34,7 @@ from app.core.meaning import score_meaning
 from app.core.postprocess import (
     added_attributions,
     added_quotations,
+    added_repetitions,
     adds_persona,
     entity_guard,
     grammar_repair,
@@ -337,6 +338,9 @@ class Seq2SeqHumanizer(HumanizerEngine):
             if options.keep_structure:
                 text = structural_integrity(source, text)
             text = grammar_repair(text, source)
+            if added_repetitions(source, text):
+                info["rejections"]["repetition"] = info["rejections"].get("repetition", 0) + 1
+                return None
             if options.preserve_entities and (
                 not self._fact_safe(source, text)
                 or added_attributions(source, text)
@@ -461,6 +465,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 info["note"] = "facts"
             elif reasons.get("meaning"):
                 info["note"] = "meaning"
+            elif reasons.get("repetition"):
+                info["note"] = "repetition"
             elif reasons.get("too_close"):
                 info["note"] = "too_close"
             else:
@@ -527,6 +533,10 @@ class Seq2SeqHumanizer(HumanizerEngine):
             elif info.get("note") == "meaning":
                 self.last_warnings.append(
                     f"Section {i + 1}: drafts dropped or altered too much of the meaning, so the original wording was kept."
+                )
+            elif info.get("note") == "repetition":
+                self.last_warnings.append(
+                    f"Section {i + 1}: drafts repeated words or phrases, so the original wording was kept."
                 )
             elif info.get("note") == "too_close":
                 self.last_warnings.append(

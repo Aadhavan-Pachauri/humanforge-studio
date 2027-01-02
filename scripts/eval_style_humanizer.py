@@ -108,6 +108,7 @@ def eval_rows(rows: list[dict], det, out_path: Path | None = None) -> dict:
         meaning = float(score_meaning(src, out).score)
         records.append({
             "control": control, "source": row.get("source", ""), "words": words,
+            "ai_input": src, "human_target": row.get("human_output", ""),
             "changed": round(changed, 3), "meaning": round(meaning, 3),
             "detector_before": round(src_scores[i], 4), "detector_after": round(det_after, 4),
             "detector_delta": round(det_after - src_scores[i], 4),

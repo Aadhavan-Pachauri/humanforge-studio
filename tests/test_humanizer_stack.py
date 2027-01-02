@@ -109,3 +109,29 @@ def test_stack_strength_floor_prefers_whole_sentence_rewrite():
     for row in pool:
         row["meets_strength"] = False
     assert stack._pick(pool)["text"] == "full rewrite"
+
+
+def test_added_repetitions_guard_catches_model_glitches():
+    from app.core.postprocess import added_repetitions
+
+    assert added_repetitions(
+        "The ethical challenges need rigorous testing.",
+        "The ethical and ethical challenges need rigorous verification, rigorous safety testing.",
+    )
+    assert added_repetitions(
+        "The team investigated the issue.",
+        "The team thoroughly investigated and thoroughly investigated the issue.",
+    )
+    # Clean text and repetitions already present in the source are not flagged.
+    clean = "The quick brown fox jumps over the lazy dog and runs away fast."
+    assert added_repetitions(clean, clean) == []
+    assert added_repetitions("AI changes healthcare. AI changes finance.", "AI changes healthcare. AI changes finance.") == []
+
+
+def test_cadence_expanded_phrases_and_contractions():
+    from app.core.cadence import apply_cadence
+
+    text = "We have built a system. It will not fail, and they have tested it thoroughly. In order to succeed, a wide range of teams work on a daily basis."
+    out = apply_cadence(text, level=2)
+    assert "We've built a system." in out and "It won't fail" in out and "they've tested" in out
+    assert "To succeed, many teams work daily." in out

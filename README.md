@@ -55,6 +55,46 @@ Existing HyCanvas accounts are not deleted; the new shared account is separate.
 
 ## The humanizer models
 
+### Latest research-driven Stack v2 update (Jan 2, late)
+
+- **Reality check with an independent detector:** the locally trained e5-small
+  detector was misaligned with other neural detectors. On held-out rows the
+  independent `Hello-SimpleAI/chatgpt-detector-roberta` scored the old T5
+  outputs as **more** ChatGPT-like (0.42 → 0.61–0.70) while authentic human
+  targets scored 0.06–0.15. The independent detector is now cached under
+  `data/models` and used only for evaluation/reranking (`scripts/eval_independent_detectors.py`,
+  `app/engines/alt_detector.py`).
+- **More reversed human→AI pairs:** 533 human texts were rewritten 100% by
+  keyless AI Horde Qwen4-35B, filtered to **188 accepted pairs** (169 train /
+  19 val; median change **0.734**; input = AI rewrite, target = authentic human
+  text). Stack v2’s draft model was trained on 169 reversed pairs ×9 + 250
+  replay = 1,771 rows (1,766 steps, lr 2e-4, 16.3 min) and is saved at
+  `data/finetuned/stack2-humanizer-t5-base` (backup old v1:
+  `stack2-humanizer-t5-base-v1`).
+- **Quality guards:** repeated content phrases / “X and X” / adjacent doubled
+  words introduced by a rewrite are now rejected; cadence adds more plain
+  phrases (“a wide range of” → “many”, “is capable of” → “can”, …) and
+  contractions (“we have” → “we’ve”, …); Stack v2 raises the meaning floor to
+  0.70 for the reversed-SFT copy.
+- **Critic reranking:** Humanizer Stack v2 now ranks surviving drafts by
+  **0.75 × independent ChatGPT-RoBERTa + 0.25 × local e5 detector**, plus
+  cadence/meaning tie-breaks (no external API used at inference).
+- **Auto** now resolves to **Humanizer Stack v2** when `stack2-humanizer` is
+  available (best quality, slower: ~15–55 s per passage); choose **T5-base ·
+  Style v2** for fast single-model edits.
+- **Measured, honestly:** on the user’s 181-word AI passage, `style-stack`
+  (passes 2) gave 47.9% word change and independent-detector score
+  **0.002** (old Style-v2 output scored ~0.65 on this detector), local detector
+  0.84 → 0.72, with some phrasing drift; the 64-word `ai-explainer` example
+  scored independent **0.030**, but the 51-word `research-note` example still
+  scored **0.984** (no valid low-score draft survived the guards). This is a
+  real jump on the independent detector for several inputs, not a universal
+  bypass: external QuillBot/GPTZero were not tested here, and outputs still
+  need human review. On the 20 held-out Style-val rows the T5 drafts remain
+  flagged by the independent detector (0.42 → 0.70), so more work on aligned
+  human-target data is still needed.
+
+
 ### Local Mac default: lightweight T5-base models
 
 On an 8 GB Apple-silicon Mac the 12B (CUDA) and 4B GGUF (~2.5–3 GB RAM) are too

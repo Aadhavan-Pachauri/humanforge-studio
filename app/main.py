@@ -210,6 +210,10 @@ def _resolve_auto_model(model: str, mode: str, external_url: str, seq_ready: dic
         return model
     if external_url:
         return "configured"
+    if seq_ready.get("stack2-humanizer"):
+        # Best local quality: Stack v2 (reversed-SFT copy + cadence + independent
+        # ChatGPT-RoBERTa/local Critic + repetition/meaning guards).
+        return "style-stack"
     for name, key in _AUTO_MODEL_ORDER:
         if seq_ready.get(key):
             return name

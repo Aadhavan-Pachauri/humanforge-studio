@@ -65,6 +65,66 @@ def added_quotations(source: str, output: str) -> list[str]:
     return found
 
 
+_REPEAT_WORD = re.compile(r"[A-Za-z0-9\u2019'-]+")
+_REPEAT_EXEMPT = {"had", "that", "is", "do", "very"}
+
+
+_REPEAT_STOP = {
+    "the", "a", "an", "of", "to", "in", "and", "or", "for", "on", "at", "by", "with", "from", "as",
+    "is", "are", "was", "were", "be", "been", "being", "that", "this", "these", "those", "it", "its",
+    "their", "his", "her", "our", "your", "they", "we", "you", "he", "she", "i", "not", "have", "has",
+    "had", "will", "would", "can", "could", "should", "may", "might", "more", "most", "than", "then",
+}
+_REPEAT_X_AND_X = re.compile(r"\b([A-Za-z][A-Za-z'-]{2,})\s+(?:and|or)\s+\1\b", re.I)
+
+
+def added_repetitions(source: str, output: str, n: int = 3) -> list[str]:
+    """Repeated content phrases or doubled words introduced by the rewrite.
+
+    Catches model glitches such as "ethical and ethical challenges",
+    "thoroughly investigated and thoroughly investigated" or repeated content
+    bigrams/trigrams, while ignoring repetitions already present in source.
+    """
+    def phrase_counts(words: list[str], size: int) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for i in range(len(words) - size + 1):
+            gram = " ".join(words[i:i + size])
+            counts[gram] = counts.get(gram, 0) + 1
+        return counts
+
+    src_words = [w.lower() for w in _REPEAT_WORD.findall(source)]
+    out_words = [w.lower() for w in _REPEAT_WORD.findall(output)]
+    found: list[str] = []
+
+    # X and X / X or X (not present in source)
+    src_x = {m.group(0).lower() for m in _REPEAT_X_AND_X.finditer(source)}
+    for match in _REPEAT_X_AND_X.finditer(output):
+        label = match.group(0).lower()
+        if label not in src_x and label not in found:
+            found.append(label)
+
+    # Repeated content bigrams/trigrams in output that are not repeated in source.
+    for size in (2, n):
+        src_counts = phrase_counts(src_words, size)
+        out_counts = phrase_counts(out_words, size)
+        repeated_out = {g for g, c in out_counts.items() if c > 1}
+        repeated_src = {g for g, c in src_counts.items() if c > 1}
+        for gram in sorted(repeated_out - repeated_src, key=len, reverse=True):
+            if size == 2 and all(w in _REPEAT_STOP for w in gram.split()):
+                continue
+            if gram not in found:
+                found.append(gram)
+
+    # Adjacent duplicate words ("the the") not already adjacent in source.
+    src_adjacent = {f"{a} {b}" for a, b in zip(src_words, src_words[1:], strict=False) if a == b}
+    for a, b in zip(out_words, out_words[1:], strict=False):
+        if a == b and a not in {"had", "that", "is", "do", "very"} and f"{a} {a}" not in src_adjacent:
+            label = f"{a} {a}"
+            if label not in found:
+                found.append(label)
+    return found[:8]
+
+
 def adds_persona(source: str, output: str) -> bool:
     """True when the rewrite introduces first-person voice the source never used."""
     if _FIRST_PERSON.search(source):

@@ -38,6 +38,13 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-focus"] == "flan-t5-base-focus-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-gan"] == "flan-t5-base-gan-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-remote"] == "flan-t5-base-remote-humanizer"
+    # Auto uses Stack v2 when its dedicated stack2 copy is available; Style v2 otherwise.
+    assert main._resolve_auto_model(
+        "auto", "real", "", {"stack2-humanizer": True, "flan-t5-base-style-humanizer": True}, False, False
+    ) == "style-stack"
+    assert main._resolve_auto_model(
+        "auto", "real", "", {"flan-t5-base-style-humanizer": True}, False, False
+    ) == "flan-t5-base-style"
     assert main._MODEL_TO_SEQ2SEQ["textsight-t5-base"] == "t5-base-humanizer"
 
 

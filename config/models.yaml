@@ -186,7 +186,7 @@ flan-t5-base-style-humanizer:
 
 stack2-humanizer:
   id: ""
-  name: "Stack 2 draft model (reversed human->AI-rewrite SFT copy)"
+  name: "Stack 2 draft model (reversed human->AI-rewrite SFT v2 + alt-detector Critic)"
   role: selective-humanization
   backend: seq2seq
   params_b: 0.25
@@ -198,21 +198,26 @@ stack2-humanizer:
   style_conditioned: true
   local_path: data/finetuned/stack2-humanizer-t5-base
   notes: >
-    Dedicated copy for Humanizer Stack v2 (style-stack). Built from the clean
-    Style v2 starting point (expanded r=64 LoRA on change-humanizer-t5-base),
-    then reversed SFT per the corrected pipeline: 233 authentic human texts
-    were sent to keyless AI Horde Qwen4-35B with a 100% top-to-bottom rewrite
-    instruction; 81 high-change pairs passed filters (73 train / 8 val, median
-    word change 0.723, control 100: 14, 70: 67); training input = AI rewrite,
-    target = original human text. Mix: 73 reversed pairs x12 + 540 style
-    replay = 1,416 rows, 1,401 steps, lr 2e-4, 12.6 min, peak RSS 934 MB.
-    Eval (reversed val, 8 rows): control 70 change 0.506 (floor 100%), meaning
-    0.697, local detector 0.508 -> 0.381; control 100 change 0.461, meaning
-    0.720, detector 0.566 -> 0.327. Eval on generic Style-v2 held-out rows:
-    strength 100 change 0.350, meaning 0.794, detector delta -0.035. Target
-    is human text; do not claim external-detector bypass (QuillBot flagged the
-    earlier aggressive output at 99% AI). The clean default style checkpoint
-    is unchanged.
+    Draft model for Humanizer Stack v2 (auto default, style-stack). Started from
+    the clean Style v2 expanded LoRA on change-humanizer-t5-base, then reversed
+    SFT: 533 authentic human texts were sent to keyless AI Horde Qwen4-35B with
+    a 100% top-to-bottom rewrite instruction; 188 high-change pairs passed
+    filters (169 train / 19 val, median change 0.734, control 100: 36, 70: 152,
+    target = human original, input = AI rewrite). Mix: 169 reversed pairs x9 +
+    250 style replay = 1,771 rows, 1,766 steps, lr 2e-4, 16.3 min, peak RSS 733
+    MB. Guard changes: repetition/duplicate-phrase rejection, expanded plain-
+    phrase/contraction cadence, MEANING_FLOOR 0.70 for Stack v2. Critic ranks
+    drafts by 0.75*independent ChatGPT-RoBERTa (Hello-SimpleAI, local snapshot)
+    + 0.25*local e5 detector. Live check on the 181-word AI passage: 52.8%
+    change, independent detector 0.001 -> 0.002 (previous Style v2 output
+    scored ~0.65 on this independent detector), local detector 0.84 -> 0.72,
+    some phrasing drift; research-note example still scored 0.98 independent
+    AI, so this is not a universal detector bypass. Independent-detector eval
+    on style val rows: source 0.42 -> output 0.70 (T5 drafts still flagged by
+    that detector on GoHumanize summary sources). Old reversed-v1 backup:
+    data/finetuned/stack2-humanizer-t5-base-v1; v2 training checkpoint:
+    data/finetuned/style-stack2-humanizer-v2 (identical weights). External
+    QuillBot/GPTZero are not tested here and no bypass is guaranteed.
 
 flan-t5-base-focus-humanizer:
   id: ""

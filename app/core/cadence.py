@@ -83,6 +83,10 @@ _CONTRACTIONS = [
     (r"\bwe have\b", "we've"), (r"\bthey have\b", "they've"), (r"\byou have\b", "you've"),
     (r"\bwould have\b", "would've"), (r"\bshould have\b", "should've"),
     (r"\bcould have\b", "could've"), (r"\bmust not\b", "mustn't"),
+    (r"\bwe have\b", "we've"), (r"\bthey have\b", "they've"), (r"\byou have\b", "you've"),
+    (r"\bwe will\b", "we'll"), (r"\bthey will\b", "they'll"), (r"\byou will\b", "you'll"),
+    (r"\bit will\b", "it'll"), (r"\bhe is\b", "he's"), (r"\bshe is\b", "she's"),
+    (r"\bi am\b", "I'm"), (r"\blet us\b", "let's"),
 ]
 
 # Inflated / Latinate vocabulary -> plain equivalents. Case of the first letter is kept.
@@ -117,6 +121,12 @@ _PLAIN_WORDS = [
     (r"is able to", "can"), (r"are able to", "can"),
     (r"plays a (?:crucial|key|vital|significant) role in", "is central to"),
     (r"make a contribution to", "help"), (r"take into consideration", "consider"),
+    (r"a significant number of", "many"), (r"a wide range of", "many"), (r"a variety of", "many"),
+    (r"the vast majority of", "most"), (r"on a daily basis", "daily"), (r"on a regular basis", "regularly"),
+    (r"in close proximity to", "near"), (r"is capable of", "can"), (r"are capable of", "can"),
+    (r"was capable of", "could"), (r"were capable of", "could"), (r"with the exception of", "except"),
+    (r"as a means of", "to"), (r"in an attempt to", "to"), (r"in the absence of", "without"),
+    (r"for the reason that", "because"), (r"has resulted in", "led to"), (r"have resulted in", "led to"),
     (r"a significant amount of", "a lot of"), (r"a wide variety of", "many kinds of"),
     (r"in today's fast-paced world,?\s*", ""), (r"in the modern era,?\s*", ""),
 ]
