@@ -110,7 +110,10 @@ def added_repetitions(source: str, output: str, n: int = 3) -> list[str]:
         repeated_out = {g for g, c in out_counts.items() if c > 1}
         repeated_src = {g for g, c in src_counts.items() if c > 1}
         for gram in sorted(repeated_out - repeated_src, key=len, reverse=True):
-            if size == 2 and all(w in _REPEAT_STOP for w in gram.split()):
+            # Common collocations with a function word ("such as", "depends on",
+            # "of the") repeat naturally in human prose; only flag repeated
+            # content-content bigrams and repeated trigrams.
+            if size == 2 and any(w in _REPEAT_STOP for w in gram.split()):
                 continue
             if gram not in found:
                 found.append(gram)

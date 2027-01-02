@@ -214,9 +214,23 @@ class HumanizerStack(Seq2SeqHumanizer):
             preferred = [c for c in cands if c.get("meets_strength")]
             if preferred:
                 return min(preferred, key=lambda c: (rank_score(c), -c["cadence_bonus"], -c["meaning"]))
-            # No draft reached the requested strength floor: keep the one with
-            # the largest word change rather than a low-detector near-copy.
-            return min(cands, key=lambda c: (-c.get("changed", 0.0), rank_score(c), -c["cadence_bonus"], -c["meaning"]))
+            # No draft reached the requested strength floor: keep the lowest
+            # combined-detector draft among those that still changed enough
+            # (>= 60% of the floor, min 20%); only fall back to "largest
+            # change" when no draft has meaningful change.
+            floor = float(getattr(self, "_active_strength_floor", 0.50))
+            min_ok = max(0.20, floor * 0.60)
+            eligible = [c for c in cands if float(c.get("changed", 0.0)) >= min_ok]
+            pool = eligible or cands
+            if all(c.get("alt_detector") is not None for c in pool):
+                # With the independent detector available, treat candidates within
+                # 0.05 probability of the best as tied on human-likeness and pick
+                # the one with the largest rewrite instead of the shortest draft.
+                best = min(rank_score(c) for c in pool)
+                near = [c for c in pool if rank_score(c) <= best + 0.05]
+                return max(near, key=lambda c: (c.get("changed", 0.0), -rank_score(c), c["cadence_bonus"], c["meaning"]))
+            # No independent detector: keep the largest-change draft rather than a near-copy.
+            return min(pool, key=lambda c: (-c.get("changed", 0.0), rank_score(c), -c["cadence_bonus"], -c["meaning"]))
 
         fluencies = [c["fluency"] for c in scored if c.get("fluency") is not None]
         if not fluencies:
@@ -245,6 +259,7 @@ class HumanizerStack(Seq2SeqHumanizer):
         }
         pool: list[dict] = []
         seen: set[str] = set()
+        self._active_strength_floor = self.min_change_for(options)
         base_temp = float(options.temperature)
 
         def draft(current: str, *, greedy: bool, temperature: float | None = None) -> None:

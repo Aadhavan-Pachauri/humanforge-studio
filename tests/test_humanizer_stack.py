@@ -122,10 +122,12 @@ def test_added_repetitions_guard_catches_model_glitches():
         "The team investigated the issue.",
         "The team thoroughly investigated and thoroughly investigated the issue.",
     )
-    # Clean text and repetitions already present in the source are not flagged.
+    # Clean text, common collocations and repetitions already present in the source are not flagged.
     clean = "The quick brown fox jumps over the lazy dog and runs away fast."
     assert added_repetitions(clean, clean) == []
     assert added_repetitions("AI changes healthcare. AI changes finance.", "AI changes healthcare. AI changes finance.") == []
+    assert added_repetitions("Source text.", "Cats such as lions and dogs such as wolves; it depends on A and depends on B.") == []
+    assert added_repetitions("Source text.", "The ethical and ethical challenges remain.") == ["ethical and ethical"]
 
 
 def test_cadence_expanded_phrases_and_contractions():

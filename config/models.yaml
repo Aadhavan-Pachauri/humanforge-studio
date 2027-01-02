@@ -199,25 +199,23 @@ stack2-humanizer:
   local_path: data/finetuned/stack2-humanizer-t5-base
   notes: >
     Draft model for Humanizer Stack v2 (auto default, style-stack). Started from
-    the clean Style v2 expanded LoRA on change-humanizer-t5-base, then reversed
-    SFT: 533 authentic human texts were sent to keyless AI Horde Qwen4-35B with
-    a 100% top-to-bottom rewrite instruction; 188 high-change pairs passed
-    filters (169 train / 19 val, median change 0.734, control 100: 36, 70: 152,
-    target = human original, input = AI rewrite). Mix: 169 reversed pairs x9 +
-    250 style replay = 1,771 rows, 1,766 steps, lr 2e-4, 16.3 min, peak RSS 733
-    MB. Guard changes: repetition/duplicate-phrase rejection, expanded plain-
-    phrase/contraction cadence, MEANING_FLOOR 0.70 for Stack v2. Critic ranks
-    drafts by 0.75*independent ChatGPT-RoBERTa (Hello-SimpleAI, local snapshot)
-    + 0.25*local e5 detector. Live check on the 181-word AI passage: 52.8%
-    change, independent detector 0.001 -> 0.002 (previous Style v2 output
-    scored ~0.65 on this independent detector), local detector 0.84 -> 0.72,
-    some phrasing drift; research-note example still scored 0.98 independent
-    AI, so this is not a universal detector bypass. Independent-detector eval
-    on style val rows: source 0.42 -> output 0.70 (T5 drafts still flagged by
-    that detector on GoHumanize summary sources). Old reversed-v1 backup:
-    data/finetuned/stack2-humanizer-t5-base-v1; v2 training checkpoint:
-    data/finetuned/style-stack2-humanizer-v2 (identical weights). External
-    QuillBot/GPTZero are not tested here and no bypass is guaranteed.
+    clean Style v2 expanded LoRA on change-humanizer-t5-base, then reversed SFT:
+    533 authentic human texts -> keyless AI Horde Qwen4-35B 100% rewrites -> 188
+    accepted pairs (169 train / 19 val, median change 0.734, target = human
+    original, input = AI rewrite). Mix: 169 reversed pairs x9 + 250 replay =
+    1,771 rows, 1,766 steps, lr 2e-4, 16.3 min. Stack v2 uses cadence (plain
+    phrases + contractions), repetition/X-and-X guards, MEANING_FLOOR 0.70, and
+    Critic ranking by 0.75 * independent ChatGPT-RoBERTa (Hello-SimpleAI, local)
+    + 0.25 * local e5; near-tied (<=0.05) alt candidates favor larger rewrite,
+    below-floor drafts prefer low detector among meaningful-change drafts.
+    Live auto (strength 100, passes 2): 181-word AI passage 47% change,
+    independent score 0.002 (source 0.001; old Style v2 output ~0.65), local
+    0.84 -> 0.63; research-note 37% change, independent 0.003 (source 0.123),
+    local 0.69 -> 0.54, clean; ai-explainer independent 0.030. Held-out raw T5
+    drafts still score 0.42 -> 0.70 on the independent detector, and some live
+    outputs have minor grammar/semantic drift. No external detector bypass is
+    guaranteed. Old backup: stack2-humanizer-t5-base-v1; v2 training dir:
+    style-stack2-humanizer-v2.
 
 flan-t5-base-focus-humanizer:
   id: ""
