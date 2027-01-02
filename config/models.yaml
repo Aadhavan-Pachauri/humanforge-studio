@@ -188,8 +188,23 @@ flan-t5-base-style-humanizer:
     0.801, detector 0.699 -> 0.519. Input prefix extends the change-conditioned
     instruction with: "Use plain, everyday human word choices; avoid
     AI-sounding words such as \"delve\", \"leverage\", \"tapestry\" and
-    \"furthermore\"." v1 backup: data/finetuned/style-humanizer-t5-base-v1.
-    Saved under data/finetuned/style-humanizer-t5-base.
+    \"furthermore\"." Then refined on 247 high-change (median 0.699 word
+    change) LLM rewrites collected from keyless public endpoints (AI Horde
+    Qwen4-35B 242 pairs, free.ai qwen7b 5 pairs; scripts/generate_remote_rewrite_sft.py;
+    targets are LLM-written, tagged llm_target=true, not human text): 222 train
+    pairs x7 + 270 style replay = 1,824 rows (control 100: 459, 70: 993,
+    50: 362, 30: 10), 1,818 steps, lr 1e-4, 21.5 min, peak RSS 908 MB, from
+    the style-v2 expanded LoRA (adapter saved at
+    data/finetuned/style-lora-r64-focus2). Held-out eval (10 rows/bucket):
+    strength 100 mean change 0.488 (median 0.52, 50% meet the 50% floor;
+    style v2 0.349/10%), meaning 0.675, detector 0.83 -> 0.738 (delta -0.092,
+    better 10/10), AI-typical words 0.5 -> 0.0; strength 70 change 0.446
+    (70% floor), meaning 0.700, detector 0.699 -> 0.488 (delta -0.211,
+    better 10/10). Remote val (24 rows): 100 change 0.447, 70 0.439, 50
+    0.381. Backups: style-humanizer-t5-base-v1 and -v2; earlier remote
+    checkpoints style-humanizer-t5-base-focus (118-pair focus run) and
+    style-humanizer-t5-base-remote (underfit first pass). Saved under
+    data/finetuned/style-humanizer-t5-base.
 
 t5-base-humanizer:
   id: textsightai/humanizer-t5-base

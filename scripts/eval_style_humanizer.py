@@ -154,6 +154,8 @@ def main() -> int:
     ap.add_argument("--limit-per-bucket", type=int, default=14)
     ap.add_argument("--out", default=str(ROOT / "data/finetuned/style-eval-report.json"))
     ap.add_argument("--models", nargs="*", default=[], help="Optional name=path pairs (overrides defaults)")
+    ap.add_argument("--rows-file", default="", help="Evaluate rows from this JSONL instead of style_sft_val.jsonl")
+    ap.add_argument("--controls", default="100,70", help="Comma-separated control buckets to evaluate")
     args = ap.parse_args()
     models: dict[str, Path] = {}
     for spec in args.models:
@@ -162,12 +164,17 @@ def main() -> int:
     if not models:
         models = dict(DEFAULT_MODELS)
 
-    all_rows = [json.loads(line) for line in (DATA / "style_sft_val.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows_path = Path(args.rows_file) if args.rows_file else DATA / "style_sft_val.jsonl"
+    if not rows_path.is_absolute():
+        rows_path = ROOT / rows_path
+    all_rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    controls = [int(x) for x in args.controls.split(",") if x.strip()]
+    min_words, max_words = (16, 170) if args.rows_file else (25, 150)
     rows: list[dict] = []
-    for control in (100, 70):
-        fits = [r for r in all_rows if int(r["control_percent"]) == control and 25 <= len(r["ai_input"].split()) <= 150]
+    for control in controls:
+        fits = [r for r in all_rows if int(r["control_percent"]) == control and min_words <= len(r["ai_input"].split()) <= max_words]
         rows.extend(fits[: args.limit_per_bucket])
-    print(f"eval rows: {len(rows)} (control 100: {sum(r['control_percent'] == 100 for r in rows)}, control 70: {sum(r['control_percent'] == 70 for r in rows)})", flush=True)
+    print(f"eval rows: {len(rows)} from {rows_path.name} (" + ", ".join(f"control {c}: {sum(int(r['control_percent']) == c for r in rows)}" for c in controls) + ")", flush=True)
 
     det = load_detector()
     report: dict = {"eval_rows": len(rows), "models": {}}

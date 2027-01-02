@@ -413,6 +413,105 @@ stays the auto default and the GAN checkpoints remain separate
 short example took 6.3 s and correctly rejected a round whose reward
 (0.569) did not beat the untouched text (0.616).
 
+### Keyless remote-API rewrite SFT (`scripts/generate_remote_rewrite_sft.py`)
+
+To push Edit strength 100 further, a resumable data pipeline collects
+high-change rewrites from anonymous public LLM endpoints and teaches the local
+T5 humanizer to imitate that rewrite strength. **The targets are LLM-written
+rewrites, not human text** — every row is tagged `llm_target: true` with the
+provider/model and exact measured change percentage.
+
+Keyless endpoint results on 2027-01-02 (no API keys, respecting each limit):
+
+| Endpoint | Limit / behaviour | Outcome |
+|---|---|---|
+| AI Horde `Qwen/Qwen4-35B-A3B` (`Authorization: Bearer 0000000000`) | queue-based, anonymous lowest priority, ~3–9 s/reply | **220/220 collected** with 3 workers (~3.0 s/item, 650 s) |
+| free.ai `qwen7b` (Qwen4 35B) | fast (~1.5 s) then daily cap | 10 raw rewrites; HTTP 429 “Daily limit reached” after ~15 calls |
+| OVHcloud AI Endpoints (anonymous, 2 req/min/model) | 1000-character prompt cap for unauthenticated users; frequent 429s | not used for the full run |
+| Pollinations `openai-fast` | 1 reply/45 s per network; HTTP 403 “Classic text isn't available from your region” | not usable here |
+| Perchance | no official keyless public API; unofficial wrappers automate the browser and extract Turnstile `userKey` tokens | **not automated** (fragile, anti-bot circumvention) |
+
+**Prompt:** “Rewrite the text 100% from top to bottom… every sentence must get
+a new structure and nearly every avoidable word must be replaced (aim for
+80–100% different words)… keep the exact same meaning, facts, names, numbers
+and level of detail… keep roughly the same length… use plain everyday words,
+avoid AI-sounding vocabulary… output only the rewritten text.”
+
+**Filtering (all must pass):** complete single-paragraph sentence(s), clean
+start/ending, no meta preamble or markdown, length ratio 0.55–1.60, exact UI
+word change ≥ 0.45, all protected entities and proper names preserved,
+AI-typical word count not increased, difflib meaning ≥ 0.18. Two collection
+batches (220 + 220 AI Horde requests, ~12–19 min each at 3 workers) plus the
+free.ai responses gave **466 raw responses (460 ok)** → **247 accepted pairs**
+(222 train / 25 val): control buckets 100%: 54, 70%: 140, 50%: 53; median word
+change **0.699** (range 0.45–0.98), mean length ratio 1.064; AI-typical words
+across the set **343 → 23**; local detector mean **0.723 → 0.520** (Δ −0.203,
+improved on 86.2%). Rejections: 79 markdown/multiline, 65 missing protected
+entity, 22 missing proper name, 12 incomplete ending, 11 bad start, 8 change
+too low, 6 meta preamble, 6 length ratio, 4 more AI words. Inputs were balanced
+across SciDet-Bench AI (64), goHumanize AI inputs (64), RAID AI training docs
+(61) and jialinyyzz drafts (58) — validation rows were never used. Accepted
+targets came from AI Horde Qwen4-35B (242) and free.ai qwen7b (5).
+
+**SFT runs:**
+
+1. *First mix* (118 train pairs ×4 + 680 style replay = 1,152 rows, 1,134
+   steps, lr 1e-4 from the style-v2 adapter) **underfit** — in-sample NLL 2.16
+   and held-out strength-100 word change only 0.319 (below v2's 0.349). This
+   checkpoint (`style-humanizer-t5-base-remote`) is kept for reference only.
+2. *Focus run* (`remote_rewrite_focus_train.jsonl`: the same 118 pairs ×12 +
+   250 replay = 1,666 rows; 1,661 steps, lr 2e-4, 17.4 min, peak RSS 673 MB,
+   from the style-v2 expanded LoRA) moved the model much further. Held-out
+   style rows (10 per bucket): strength 100 **mean word change 0.472** (median
+   0.471, 30% meet the 0.50 floor), meaning 0.696, detector 0.830 → 0.665
+   (Δ −0.164, better on 10/10), AI-typical words 0.5 → 0.1, complete 10/10;
+   strength 70 change 0.426 (70% meet the 0.40 floor), meaning 0.706, detector
+   0.699 → 0.420 (Δ −0.278, better on 10/10). On the 13 held-out remote-val
+   rows: strength 100 change 0.408, 70 change 0.354, 50 change 0.283, complete
+   13/13. Checkpoint `data/finetuned/style-humanizer-t5-base-focus`, adapter
+   `data/finetuned/style-lora-r64-focus`.
+3. *Focus-2 refinement* mixes all **222 train pairs ×7 + 270 replay = 1,824
+   rows** (control 100: 459, 70: 993, 50: 362, 30: 10), continues from the
+   focus-1 adapter for one epoch (1,818 steps, lr 1e-4, 21.5 min, peak RSS
+   908 MB) and is **promoted as the current style checkpoint**
+   (`data/finetuned/style-humanizer-t5-base`; trained adapter
+   `data/finetuned/style-lora-r64-focus2`). Held-out style rows (10 per
+   bucket): strength 100 **mean change 0.488** (median 0.52, **50% meet the
+   0.50 floor**), meaning 0.675, detector 0.830 → 0.738 (Δ −0.092, better
+   10/10), AI-typical words 0.5 → 0.0, complete 10/10; strength 70 change
+   0.446 (70% meet floor), meaning 0.700, detector 0.699 → 0.488 (Δ −0.211,
+   better 10/10). Remote validation rows (24): strength 100 change 0.447
+   (3/7 meet the 0.50 floor), meaning 0.702, detector 0.760 → 0.568; strength 70
+   change 0.439 (floor 60%), detector Δ −0.217; strength 50 change 0.381,
+   detector Δ −0.244. Backups: style v2 at
+   `data/finetuned/style-humanizer-t5-base-v2`, style v1 at
+   `style-humanizer-t5-base-v1`, focus-1 at `style-humanizer-t5-base-focus`,
+   underfit first remote pass at `style-humanizer-t5-base-remote`.
+
+**Live API check with focus-2 promoted (`auto` = style SFT, strength 100):**
+
+- “Artificial intelligence is rapidly becoming a fundamental technology to
+  transform modern global infrastructure.” — 1 pass: 44% word change with the
+  below-50% warning; 2 passes: **65.5% word change**, no warnings →
+  “Technology called artificial intelligence is quickly becoming the central
+  tool that pushes modern global infrastructure forward.” Local detector
+  59% → 63% (slightly worse on this 13-word input). `style-stack` (2 rounds):
+  64.3% change, detector 59% → 65%.
+- Longer 64-word example: `auto` 2 passes gave 66.1% change with a duplicated
+  phrase (“Patterns identify patterns…”); `style-stack` gave **54.5% change**
+  with cleaner grammar and detector 78% → 65%, but semantic drift
+  (“understanding” became “consistency”). The `research-note` example with
+  `style-stack`: 57.5% change, detector 69% → 50%, with awkward wording
+  (“work by country by country”).
+- Every output still needs human review: pushing word change this hard trades
+  some meaning fidelity and fluency for surface rewrite strength. A stronger
+  semantic-similarity guard would be the next safety improvement.
+
+All remote targets remain LLM-written, so this is imitation of a remote
+rewriter's strength, not human-authored ground truth. External detector
+results (GPTZero, ZeroGPT, etc.) are not guaranteed and were not measured here;
+the local detector score is the only automatic signal reported.
+
 ### Clever AI widget page (`#/clever`)
 
 Clever AI Humanizer (`cleverhumanizer.ai`) offers free **embeddable widgets**
