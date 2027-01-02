@@ -110,6 +110,9 @@ class Seq2SeqHumanizer(HumanizerEngine):
         self._lock = threading.Lock()
         self._prefix = self._spec.spec.get("prompt_prefix", "humanize: ")
         self._max_length = int(self._spec.spec.get("max_length", 1024))
+        # Change-conditioned models were SFT'd on rows whose input carries an
+        # explicit "changing about N% of its words" instruction (10/30/50/70/100).
+        self._change_conditioned = bool(self._spec.spec.get("change_conditioned", False))
         self.last_warnings: list[str] = []
         self.last_selection: dict = {}
         self._last_truncated = False
@@ -132,11 +135,33 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 self._model, self._tokenizer = _load_seq2seq(self._key)
             return self._model, self._tokenizer
 
+    @staticmethod
+    def control_percent(strength: float) -> int:
+        """Map UI Edit strength 0-100 onto the trained change-control buckets."""
+        value = max(0.0, min(100.0, float(strength)))
+        if value <= 20:
+            return 10
+        if value <= 40:
+            return 30
+        if value <= 60:
+            return 50
+        if value <= 80:
+            return 70
+        return 100
+
+    def _input_text(self, text: str, options: HumanizeOptions) -> str:
+        body = text.strip()
+        if not self._change_conditioned:
+            return self._prefix + body
+        percent = self.control_percent(options.strength)
+        phrase = "rewrite whole sentences" if percent >= 100 else "restructure as needed"
+        return f"Rewrite this text changing about {percent}% of its words ({phrase}):\n{body}"
+
     def _generate(self, text: str, options: HumanizeOptions, *, greedy: bool = False) -> str:
         import torch
 
         model, tokenizer = self._ensure_loaded()
-        input_text = self._prefix + text.strip()
+        input_text = self._input_text(text, options)
         inputs = tokenizer(
             input_text, return_tensors="pt", truncation=True, max_length=self._max_length
         )
@@ -409,7 +434,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
         if not stripped:
             return text
         # Leave room for the task prefix and special tokens; ~3 chars per token.
-        max_chars = max(200, int((self._max_length - 24) * 3))
+        reserved = 64 if self._change_conditioned else 24
+        max_chars = max(200, int((self._max_length - reserved) * 3))
         chunks = chunk_text(stripped, max_chars=max_chars)
         if not chunks:
             return text

@@ -129,6 +129,27 @@ flan-t5-base-ft-humanizer:
     complete endings 11/12. Saved under data/finetuned/flan-t5-base-humanizer;
     the cached Hugging Face weights are never modified.
 
+flan-t5-base-cc-humanizer:
+  id: ""
+  name: T5-base Humanizer (change-conditioned SFT)
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  local_path: data/finetuned/change-humanizer-t5-base
+  notes: >
+    Change-conditioned SFT copy of the T5-base humanizer. Trained on 11,043
+    (AI input + requested change percent -> authentic human original) pairs
+    from goHumanize, jialinyyzz/humanizer-data redistributable and SciDet-Bench
+    human references. Edit strength maps to 10/30/50/70/100% change control;
+    the 80-100% bucket is oversampled 4x so strength 100 teaches whole-sentence
+    rewriting. Input prefix: "Rewrite this text changing about N% of its
+    words (...):". Saved under data/finetuned/change-humanizer-t5-base.
+
 t5-base-humanizer:
   id: textsightai/humanizer-t5-base
   name: T5-base Humanizer (textsightai)

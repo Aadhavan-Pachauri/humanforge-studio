@@ -56,7 +56,6 @@ def main() -> int:
 
     accelerator = sys.argv[1] if len(sys.argv) > 1 else "tpu"
     metadata = json.loads((KERNEL_DIR / "kernel-metadata.json").read_text(encoding="utf-8"))
-    slug = metadata["id"].split("/")[-1]
     metadata["enable_gpu"] = accelerator == "gpu"
     metadata["enable_tpu"] = accelerator == "tpu"
     metadata["code_file"] = "humanforge_train.py"

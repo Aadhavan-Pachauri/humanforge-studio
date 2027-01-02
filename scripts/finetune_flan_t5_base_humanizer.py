@@ -85,8 +85,10 @@ def encode_rows(rows: list[dict], tokenizer, max_in: int, max_out: int):
     out: list[EncodedExample] = []
     skipped = 0
     for row in rows:
-        src = str(row.get("input", "")).strip()
-        tgt = str(row.get("output", "")).strip()
+        # Support both the original {input, output} rows and the change-conditioned
+        # {training_input, training_output, ai_input, human_output} rows.
+        src = str(row.get("training_input") or row.get("input", "")).strip()
+        tgt = str(row.get("training_output") or row.get("output", "")).strip()
         if not src or not tgt:
             continue
         src_ids = tokenizer(src, add_special_tokens=True)["input_ids"]
@@ -151,7 +153,8 @@ def evaluate(model, tokenizer, rows: list[dict], device, max_examples: int = 16)
     changed = exact = total = 0
     samples = []
     for row in rows[:max_examples]:
-        src, ref = row["input"].strip(), row["output"].strip()
+        src = str(row.get("training_input") or row["input"]).strip()
+        ref = str(row.get("training_output") or row["output"]).strip()
         enc = tokenizer(src, return_tensors="pt", truncation=True, max_length=512).to(device)
         with torch.inference_mode():
             gen = model.generate(
@@ -264,7 +267,10 @@ def main() -> int:
     if len(train_ex) < 16:
         print("Not enough examples after encoding.", file=sys.stderr)
         return 1
-    val_ok = [r for r in val_rows if len(tokenizer(r["input"], add_special_tokens=True)["input_ids"]) <= args.max_in]
+    val_ok = [
+        r for r in val_rows
+        if len(tokenizer(str(r.get("training_input") or r["input"]), add_special_tokens=True)["input_ids"]) <= args.max_in
+    ]
 
     model, lora = make_model(base_path, tokenizer, device, args.lora_r, args.lora_alpha, not args.no_checkpointing)
     model.print_trainable_parameters()

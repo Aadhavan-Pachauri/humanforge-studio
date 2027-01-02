@@ -10,7 +10,7 @@ from app.schemas import HumanizeOptions, HumanizeRequest
 
 
 def test_request_accepts_t5_base_models_and_passes():
-    for model in ("auto", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
+    for model in ("auto", "flan-t5-base-cc", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
         req = HumanizeRequest(text="Some text to rewrite.", model=model, options={"passes": 2})
         assert req.model == model
         assert req.options.passes == 2
@@ -24,6 +24,7 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     from app import main
 
     assert main._AUTO_SEQ2SEQ_ORDER == (
+        "flan-t5-base-cc-humanizer",
         "flan-t5-base-ft-humanizer",
         "flan-t5-base-humanizer",
         "t5-base-humanizer",
@@ -31,7 +32,25 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     )
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base"] == "flan-t5-base-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-ft"] == "flan-t5-base-ft-humanizer"
+    assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-cc"] == "flan-t5-base-cc-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["textsight-t5-base"] == "t5-base-humanizer"
+
+
+def test_change_conditioned_strength_mapping_and_prefix():
+    from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
+
+    engine = Seq2SeqHumanizer("flan-t5-base-cc-humanizer")
+    assert engine._change_conditioned is True
+    assert [engine.control_percent(s) for s in (0, 20, 21, 40, 41, 60, 61, 80, 81, 100)] == [
+        10, 10, 30, 30, 50, 50, 70, 70, 100, 100,
+    ]
+    strong = engine._input_text("Hello world.", HumanizeOptions(strength=100))
+    assert strong == "Rewrite this text changing about 100% of its words (rewrite whole sentences):\nHello world."
+    mid = engine._input_text("Hello world.", HumanizeOptions(strength=50))
+    assert mid == "Rewrite this text changing about 50% of its words (restructure as needed):\nHello world."
+    plain = Seq2SeqHumanizer("flan-t5-base-humanizer")
+    assert plain._change_conditioned is False
+    assert plain._input_text("Hello world.", HumanizeOptions(strength=100)) == "Hello world."
 
 
 def test_local_finetuned_model_path_is_resolved(tmp_path, monkeypatch):

@@ -101,17 +101,21 @@ _MODEL_TO_SEQ2SEQ = {
     "t5": "t5-humanizer",
     "flan-t5-base": "flan-t5-base-humanizer",
     "flan-t5-base-ft": "flan-t5-base-ft-humanizer",
+    "flan-t5-base-cc": "flan-t5-base-cc-humanizer",
     "textsight-t5-base": "t5-base-humanizer",
 }
-# Lightweight, Mac-friendly order for "auto" (each uses ~1 GB RAM). The custom
-# SFT copy is preferred once trained; otherwise the base HF T5 checkpoints.
+# Lightweight, Mac-friendly order for "auto" (each uses ~1 GB RAM). The
+# change-conditioned SFT copy is preferred once trained; otherwise the custom
+# SFT copy, then the base HF T5 checkpoints.
 _AUTO_SEQ2SEQ_ORDER = (
+    "flan-t5-base-cc-humanizer",
     "flan-t5-base-ft-humanizer",
     "flan-t5-base-humanizer",
     "t5-base-humanizer",
     "t5-humanizer",
 )
 _SEQ2SEQ_KEYS = (
+    "flan-t5-base-cc-humanizer",
     "flan-t5-base-ft-humanizer",
     "flan-t5-base-humanizer",
     "t5-base-humanizer",
