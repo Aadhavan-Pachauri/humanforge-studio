@@ -48,10 +48,9 @@ class HumanizerStack(Seq2SeqHumanizer):
     FLUENCY_TOLERANCE = 0.6
     # Crude difflib meaning floor; subclasses (e.g. the RNN refiner) may relax it.
     MEANING_FLOOR = 0.60
-
-    def __init__(self):
-        super().__init__("flan-t5-base-ft-humanizer")
-        self.name = "Humanizer Stack (SFT + cadence + critic)"
+    def __init__(self, key: str = "flan-t5-base-ft-humanizer"):
+        super().__init__(key)
+        self.name = f"Humanizer Stack (SFT + cadence + critic · {key})"
         self.used_engine = self.name
 
     def _fluency_nll(self, source: str, candidate: str) -> float | None:
@@ -101,6 +100,7 @@ class HumanizerStack(Seq2SeqHumanizer):
         if options.keep_structure:
             text = structural_integrity(source, text)
         text = grammar_repair(text, source)
+        strength_floor = self.min_change_for(options)
 
         def evaluate(candidate: str, is_cadence: bool) -> None:
             key = candidate.lower()
@@ -129,6 +129,7 @@ class HumanizerStack(Seq2SeqHumanizer):
                 "detector": det,
                 "meaning": round(meaning, 3),
                 "changed": round(change, 3),
+                "meets_strength": change + 1e-9 >= strength_floor,
                 "cadence_bonus": cadence_bonus(candidate),
                 "cadence_metrics": cadence_metrics(candidate),
                 "cadence_edited": is_cadence,
@@ -149,26 +150,46 @@ class HumanizerStack(Seq2SeqHumanizer):
                 evaluate(cadenced.strip(), True)
 
     def _pick(self, pool: list[dict]) -> dict:
-        """Critic: keep fluency within tolerance, then lowest detector, then cadence."""
+        """Critic: prefer drafts that meet the Edit-strength change floor, keep
+        fluency within tolerance, then lowest detector, then cadence bonus."""
         scored = [c for c in pool if c["detector"] is not None]
         if not scored:
+            preferred = [c for c in pool if c.get("meets_strength")]
+            if preferred:
+                return min(
+                    preferred,
+                    key=lambda c: (
+                        9.0 if c.get("fluency") is None else c["fluency"],
+                        -c["cadence_bonus"],
+                        -c["meaning"],
+                    ),
+                )
             return min(
                 pool,
                 key=lambda c: (
+                    -c.get("changed", 0.0),
                     9.0 if c.get("fluency") is None else c["fluency"],
                     -c["cadence_bonus"],
                     -c["meaning"],
                 ),
             )
+        def choose(cands: list[dict]) -> dict:
+            preferred = [c for c in cands if c.get("meets_strength")]
+            if preferred:
+                return min(preferred, key=lambda c: (c["detector"], -c["cadence_bonus"], -c["meaning"]))
+            # No draft reached the requested strength floor: keep the one with
+            # the largest word change rather than a low-detector near-copy.
+            return min(cands, key=lambda c: (-c.get("changed", 0.0), c["detector"], -c["cadence_bonus"], -c["meaning"]))
+
         fluencies = [c["fluency"] for c in scored if c.get("fluency") is not None]
         if not fluencies:
-            return min(scored, key=lambda c: (c["detector"], -c["cadence_bonus"], -c["meaning"]))
+            return choose(scored)
         floor = min(fluencies)
         allowed = [
             c for c in scored
             if c.get("fluency") is None or c["fluency"] <= floor + self.FLUENCY_TOLERANCE
         ]
-        return min(allowed, key=lambda c: (c["detector"], -c["cadence_bonus"], -c["meaning"]))
+        return choose(allowed)
 
     def _rewrite_chunk(
         self, source: str, options: HumanizeOptions, progress: ProgressFn | None,
@@ -233,16 +254,21 @@ class HumanizerStack(Seq2SeqHumanizer):
 
         best = self._pick(pool)
         info["valid"] = len(pool)
+        info["strength_floor"] = self.min_change_for(options)
         info["chosen_detector"] = best["detector"]
         info["chosen_meaning"] = best["meaning"]
         info["chosen_changed"] = best["changed"]
+        info["chosen_meets_strength"] = bool(best.get("meets_strength"))
         info["chosen_cadence_edited"] = best["cadence_edited"]
         info["chosen_cadence_bonus"] = best["cadence_bonus"]
         info["chosen_cadence_metrics"] = best["cadence_metrics"]
         info["chosen_fluency"] = best.get("fluency")
+        if not best.get("meets_strength"):
+            info["note"] = "below_strength"
         info["candidates"] = [
             {
                 "detector": c["detector"], "meaning": c["meaning"], "changed": c["changed"],
+                "meets_strength": bool(c.get("meets_strength")),
                 "cadence_bonus": c["cadence_bonus"], "cadence_edited": c["cadence_edited"],
                 "fluency": c.get("fluency"), "round": c["round"],
                 "preview": c["text"][:120],
@@ -337,6 +363,13 @@ class HumanizerStack(Seq2SeqHumanizer):
                 parts.append(chunk.text)
             else:
                 parts.append(leading + candidate + trailing)
+                if info.get("note") == "below_strength":
+                    floor_pct = int(round(100 * float(info.get("strength_floor") or 0.15)))
+                    changed_pct = int(round(100 * float(info.get("chosen_changed") or 0.0)))
+                    self.last_warnings.append(
+                        f"Section {i + 1}: no draft reached the {floor_pct}% change target for this Edit strength; "
+                        f"used the best valid draft ({changed_pct}% changed)."
+                    )
         self.last_selection = self._stack_summary(details, passes)
         self.used_engine = self.name
         return "\n\n".join(parts)

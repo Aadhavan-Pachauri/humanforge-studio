@@ -83,3 +83,29 @@ def test_stack_critic_tie_breaks_on_cadence_bonus():
         {"text": "cadenced", "detector": 0.80, "fluency": 1.0, "cadence_bonus": 0.4, "meaning": 0.8},
     ]
     assert stack._pick(pool)["text"] == "cadenced"
+
+
+def test_stack_strength_floor_prefers_whole_sentence_rewrite():
+    from app.engines.humanizer_stack import HumanizerStack
+    from app.schemas import HumanizeOptions
+
+    stack = HumanizerStack.__new__(HumanizerStack)
+    assert [stack.control_percent(s) for s in (0, 20, 21, 40, 41, 60, 61, 80, 81, 100)] == [
+        10, 10, 30, 30, 50, 50, 70, 70, 100, 100,
+    ]
+    assert stack.min_change_for(HumanizeOptions(strength=100)) == 0.50
+    assert stack.min_change_for(HumanizeOptions(strength=70)) == 0.40
+    assert stack.min_change_for(HumanizeOptions(strength=50)) == 0.30
+    assert stack.min_change_for(HumanizeOptions(strength=10)) == 0.15
+    pool = [
+        {"text": "light edit", "detector": 0.50, "fluency": 1.0, "cadence_bonus": 0.5, "meaning": 0.9,
+         "changed": 0.22, "meets_strength": False},
+        {"text": "full rewrite", "detector": 0.74, "fluency": 1.0, "cadence_bonus": 0.1, "meaning": 0.8,
+         "changed": 0.61, "meets_strength": True},
+    ]
+    # A draft meeting the strength-100 floor beats a low-detector 22% edit.
+    assert stack._pick(pool)["text"] == "full rewrite"
+    # If no draft meets the floor, the Critic returns the highest-change valid draft.
+    for row in pool:
+        row["meets_strength"] = False
+    assert stack._pick(pool)["text"] == "full rewrite"

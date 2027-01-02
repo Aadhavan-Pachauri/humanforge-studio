@@ -10,7 +10,7 @@ from app.schemas import HumanizeOptions, HumanizeRequest
 
 
 def test_request_accepts_t5_base_models_and_passes():
-    for model in ("auto", "flan-t5-base-cc", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
+    for model in ("auto", "flan-t5-base-style", "style-stack", "flan-t5-base-cc", "flan-t5-base-ft", "flan-t5-base", "textsight-t5-base", "t5", "bart", "open4b"):
         req = HumanizeRequest(text="Some text to rewrite.", model=model, options={"passes": 2})
         assert req.model == model
         assert req.options.passes == 2
@@ -24,6 +24,7 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     from app import main
 
     assert main._AUTO_SEQ2SEQ_ORDER == (
+        "flan-t5-base-style-humanizer",
         "flan-t5-base-cc-humanizer",
         "flan-t5-base-ft-humanizer",
         "flan-t5-base-humanizer",
@@ -33,6 +34,7 @@ def test_auto_priority_prefers_lightweight_t5_bases():
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base"] == "flan-t5-base-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-ft"] == "flan-t5-base-ft-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-cc"] == "flan-t5-base-cc-humanizer"
+    assert main._MODEL_TO_SEQ2SEQ["flan-t5-base-style"] == "flan-t5-base-style-humanizer"
     assert main._MODEL_TO_SEQ2SEQ["textsight-t5-base"] == "t5-base-humanizer"
 
 
@@ -51,6 +53,22 @@ def test_change_conditioned_strength_mapping_and_prefix():
     plain = Seq2SeqHumanizer("flan-t5-base-humanizer")
     assert plain._change_conditioned is False
     assert plain._input_text("Hello world.", HumanizeOptions(strength=100)) == "Hello world."
+    # Style-conditioned copy adds the research-based human-word instruction.
+    style = Seq2SeqHumanizer("flan-t5-base-style-humanizer")
+    assert style._change_conditioned is True and style._style_conditioned is True
+    style_prompt = style._input_text("Hello world.", HumanizeOptions(strength=100))
+    assert style_prompt.startswith("Rewrite this text changing about 100% of its words (rewrite whole sentences): Use plain, everyday human word choices;")
+    assert '"delve"' in style_prompt and style_prompt.endswith("\nHello world.")
+    from app.core.ai_vocab import style_prompt_prefix
+
+    for strength in (10, 50, 70, 100):
+        opts = HumanizeOptions(strength=strength)
+        assert style._input_text("Hello world.", opts) == style_prompt_prefix(style.control_percent(strength)) + "Hello world."
+    assert engine.target_change_floor(HumanizeOptions(strength=100)) == 0.50
+    assert engine.target_change_floor(HumanizeOptions(strength=70)) == 0.40
+    assert engine.target_change_floor(HumanizeOptions(strength=50)) == 0.30
+    assert style.target_change_floor(HumanizeOptions(strength=100)) == 0.50
+    assert plain.target_change_floor(HumanizeOptions(strength=100)) == 0.15
 
 
 def test_local_finetuned_model_path_is_resolved(tmp_path, monkeypatch):

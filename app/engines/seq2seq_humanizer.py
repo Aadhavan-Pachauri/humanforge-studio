@@ -28,6 +28,7 @@ import threading
 from pathlib import Path
 
 from app.config import BASE_DIR
+from app.core.ai_vocab import STYLE_INSTRUCTION_SUFFIX
 from app.core.chunking import chunk_text
 from app.core.meaning import score_meaning
 from app.core.postprocess import (
@@ -113,6 +114,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
         # Change-conditioned models were SFT'd on rows whose input carries an
         # explicit "changing about N% of its words" instruction (10/30/50/70/100).
         self._change_conditioned = bool(self._spec.spec.get("change_conditioned", False))
+        # Style-conditioned models add the human-word-choice instruction during SFT.
+        self._style_conditioned = bool(self._spec.spec.get("style_conditioned", False))
         self.last_warnings: list[str] = []
         self.last_selection: dict = {}
         self._last_truncated = False
@@ -135,6 +138,13 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 self._model, self._tokenizer = _load_seq2seq(self._key)
             return self._model, self._tokenizer
 
+    # Minimum word change expected at each trained control bucket. Targets in
+    # change_conditioned_sft_train.jsonl: bucket 10 -> median 15%, 30 -> 33%,
+    # 50 -> 51%, 70 -> 66%, 100 -> 88%. Floors sit below the medians so valid
+    # drafts pass, while below-target drafts never beat drafts that meet the
+    # requested Edit strength.
+    STRENGTH_MIN_CHANGE = {10: 0.15, 30: 0.20, 50: 0.30, 70: 0.40, 100: 0.50}
+
     @staticmethod
     def control_percent(strength: float) -> int:
         """Map UI Edit strength 0-100 onto the trained change-control buckets."""
@@ -149,13 +159,27 @@ class Seq2SeqHumanizer(HumanizerEngine):
             return 70
         return 100
 
+    def min_change_for(self, options: HumanizeOptions) -> float:
+        """Word-change floor for the requested Edit strength bucket."""
+        bucket = self.control_percent(options.strength)
+        return self.STRENGTH_MIN_CHANGE.get(bucket, 0.15)
+
+    def target_change_floor(self, options: HumanizeOptions) -> float:
+        """Strength floor applies to change-conditioned checkpoints; others use 0.15."""
+        if not self._change_conditioned:
+            return 0.15
+        return self.min_change_for(options)
+
     def _input_text(self, text: str, options: HumanizeOptions) -> str:
         body = text.strip()
         if not self._change_conditioned:
             return self._prefix + body
         percent = self.control_percent(options.strength)
         phrase = "rewrite whole sentences" if percent >= 100 else "restructure as needed"
-        return f"Rewrite this text changing about {percent}% of its words ({phrase}):\n{body}"
+        instruction = f"Rewrite this text changing about {percent}% of its words ({phrase}):"
+        if self._style_conditioned:
+            instruction += f" {STYLE_INSTRUCTION_SUFFIX}"
+        return f"{instruction}\n{body}"
 
     def _generate(self, text: str, options: HumanizeOptions, *, greedy: bool = False) -> str:
         import torch
@@ -289,6 +313,7 @@ class Seq2SeqHumanizer(HumanizerEngine):
         # Reject near-copies so a "humanize" run cannot hand back text with one
         # or two words changed. Short passages are exempt (any edit matters).
         min_change = 0.15 if words >= 12 else 0.0
+        strength_floor = self.target_change_floor(options)
 
         def consider(candidate: str, greedy: bool, pass_no: int) -> dict | None:
             info["generated"] += 1
@@ -328,13 +353,38 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 info["rejections"]["meaning"] = info["rejections"].get("meaning", 0) + 1
                 return None
             det = self._score_detector(text)
+            changed = self._change_fraction(source, text)
             chosen = {
                 "text": text, "detector": det, "meaning": round(meaning, 3),
                 "pass": pass_no, "greedy": greedy,
-                "changed": round(self._change_fraction(source, text), 3),
+                "changed": round(changed, 3),
+                "meets_strength": changed + 1e-9 >= strength_floor,
             }
             pool.append(chosen)
             return chosen
+
+        def pick(cands: list[dict]) -> dict:
+            """Prefer drafts meeting the strength floor (lowest detector, then
+            meaning). If none meet it, return the draft closest to the target
+            (highest word change), so a high Edit strength never silently
+            returns a near-copy just because it scored lower on the detector."""
+            preferred = [c for c in cands if c.get("meets_strength")]
+            if preferred:
+                return min(
+                    preferred,
+                    key=lambda c: (
+                        1.0 if c["detector"] is None else c["detector"],
+                        -c["meaning"],
+                    ),
+                )
+            return min(
+                cands,
+                key=lambda c: (
+                    -c["changed"],
+                    1.0 if c["detector"] is None else c["detector"],
+                    -c["meaning"],
+                ),
+            )
 
         for pass_index in range(passes):
             if progress:
@@ -357,14 +407,8 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 consider(self._generate(current_input, options, greedy=greedy), greedy, pass_index + 1)
             if not pool:
                 break
-            # Next pass rewrites the best draft by detector score (tie: meaning).
-            best_so_far = min(
-                pool,
-                key=lambda c: (
-                    1.0 if c["detector"] is None else c["detector"],
-                    -c["meaning"],
-                ),
-            )
+            # Next pass rewrites the best draft (strength floor, then detector, then meaning).
+            best_so_far = pick(pool)
             current_input = best_so_far["text"]
 
         # If the only drafts were near-copies (typical of one pass with the
@@ -386,6 +430,29 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 if pool:
                     break
 
+        # Strength-target retries: for change-conditioned checkpoints, if no
+        # draft reached the requested change floor (e.g. strength 100 demands
+        # >=50% word change), try two hotter samples from the source before
+        # settling for a below-target draft.
+        if pool and strength_floor > 0.15 and not any(c.get("meets_strength") for c in pool):
+            hotter = options.model_copy(update={
+                "temperature": min(1.15, max(0.95, float(options.temperature) + 0.15)),
+                "top_p": min(0.98, max(0.92, float(options.top_p))),
+            })
+            for attempt in range(2):
+                if progress:
+                    progress({
+                        "type": "phase", "phase": "humanizing",
+                        "message": (
+                            f"Section {index + 1}/{total}: strength retry {attempt + 1}/2 "
+                            f"(target {int(round(strength_floor * 100))}% change)"
+                        ),
+                        "done": index, "total": total,
+                    })
+                consider(self._generate(source, hotter, greedy=False), False, passes)
+                if any(c.get("meets_strength") for c in pool):
+                    break
+
         if not pool:
             reasons = info["rejections"]
             if reasons.get("truncated"):
@@ -401,19 +468,18 @@ class Seq2SeqHumanizer(HumanizerEngine):
             return source, info
 
         info["valid"] = len(pool)
-        best = min(
-            pool,
-            key=lambda c: (
-                1.0 if c["detector"] is None else c["detector"],
-                -c["meaning"],
-            ),
-        )
+        best = pick(pool)
+        info["strength_floor"] = strength_floor
         info["chosen_detector"] = best["detector"]
         info["chosen_pass"] = best["pass"]
         info["chosen_meaning"] = best["meaning"]
         info["chosen_changed"] = best["changed"]
+        info["chosen_meets_strength"] = bool(best.get("meets_strength"))
+        if not best.get("meets_strength"):
+            info["note"] = "below_strength"
         info["candidates"] = [
-            {"detector": c["detector"], "pass": c["pass"], "greedy": c["greedy"], "meaning": c["meaning"], "changed": c["changed"]}
+            {"detector": c["detector"], "pass": c["pass"], "greedy": c["greedy"], "meaning": c["meaning"],
+             "changed": c["changed"], "meets_strength": bool(c.get("meets_strength"))}
             for c in pool
         ]
         return best["text"], info
@@ -472,6 +538,13 @@ class Seq2SeqHumanizer(HumanizerEngine):
                 )
             else:
                 parts.append(leading + candidate + trailing)
+                if info.get("note") == "below_strength":
+                    floor_pct = int(round(100 * float(info.get("strength_floor") or 0.15)))
+                    changed_pct = int(round(100 * float(info.get("chosen_changed") or 0.0)))
+                    self.last_warnings.append(
+                        f"Section {i + 1}: no draft reached the {floor_pct}% change target for this Edit strength; "
+                        f"used the best valid draft ({changed_pct}% changed)."
+                    )
                 continue
             parts.append(chunk.text)
         self.last_selection = self._selection_summary(details, passes)

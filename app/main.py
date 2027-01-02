@@ -88,7 +88,9 @@ async def model_not_ready_handler(_request: Request, exc: ModelNotReady) -> JSON
     return JSONResponse(status_code=503, content={"detail": {"message": str(exc), "hint": exc.hint}})
 
 _ENGINES: dict = {}
+_ENGINE_MODELS: dict[str, str] = {}
 _ENGINES_LOCK = threading.Lock()
+_SHARED_DETECTOR = None
 
 
 def _seq2seq_available(key: str) -> bool:
@@ -101,6 +103,7 @@ _MODEL_TO_SEQ2SEQ = {
     "t5": "t5-humanizer",
     "flan-t5-base": "flan-t5-base-humanizer",
     "flan-t5-base-ft": "flan-t5-base-ft-humanizer",
+    "flan-t5-base-style": "flan-t5-base-style-humanizer",
     "flan-t5-base-cc": "flan-t5-base-cc-humanizer",
     "textsight-t5-base": "t5-base-humanizer",
 }
@@ -108,13 +111,23 @@ _MODEL_TO_SEQ2SEQ = {
 # change-conditioned SFT copy is preferred once trained; otherwise the custom
 # SFT copy, then the base HF T5 checkpoints.
 _AUTO_SEQ2SEQ_ORDER = (
+    "flan-t5-base-style-humanizer",
     "flan-t5-base-cc-humanizer",
     "flan-t5-base-ft-humanizer",
     "flan-t5-base-humanizer",
     "t5-base-humanizer",
     "t5-humanizer",
 )
+_AUTO_MODEL_ORDER = (
+    ("flan-t5-base-style", "flan-t5-base-style-humanizer"),
+    ("flan-t5-base-cc", "flan-t5-base-cc-humanizer"),
+    ("flan-t5-base-ft", "flan-t5-base-ft-humanizer"),
+    ("flan-t5-base", "flan-t5-base-humanizer"),
+    ("textsight-t5-base", "t5-base-humanizer"),
+    ("t5", "t5-humanizer"),
+)
 _SEQ2SEQ_KEYS = (
+    "flan-t5-base-style-humanizer",
     "flan-t5-base-cc-humanizer",
     "flan-t5-base-ft-humanizer",
     "flan-t5-base-humanizer",
@@ -122,6 +135,78 @@ _SEQ2SEQ_KEYS = (
     "t5-humanizer",
     "bart-humanizer",
 )
+
+
+def _shared_detector():
+    """One detector instance shared by every request/model (saves ~120 MB+ per copy)."""
+    global _SHARED_DETECTOR
+    if _SHARED_DETECTOR is None:
+        _SHARED_DETECTOR = registry.build_detector_engine()
+    return _SHARED_DETECTOR
+
+
+def _process_rss_mb() -> float | None:
+    try:
+        import os as _os
+        import subprocess as _subprocess
+
+        out = _subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(_os.getpid())],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+        if out:
+            return round(int(out) / 1024, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import resource
+        import sys as _sys
+
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return round(value / (1024 * 1024) if _sys.platform == "darwin" else value / 1024, 1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _free_runtime_memory() -> None:
+    import gc
+    import sys as _sys
+
+    gc.collect()
+    try:
+        torch = _sys.modules.get("torch")
+        if torch is not None and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def memory_status() -> dict:
+    return {
+        "process_rss_mb": _process_rss_mb(),
+        "cached_engines": len(_ENGINES),
+        "loaded_humanizer_models": sorted(set(_ENGINE_MODELS.values())),
+        "note": "Only one humanizer model stays loaded at a time; the detector is shared.",
+    }
+
+
+def _resolve_auto_model(model: str, mode: str, external_url: str, seq_ready: dict,
+                         twelve_ready: bool, open4b_ready: bool) -> str:
+    """Resolve 'auto' to a concrete model so detect + humanize share one cached engine."""
+    if model != "auto" or mode == "mock":
+        return model
+    if external_url:
+        return "configured"
+    for name, key in _AUTO_MODEL_ORDER:
+        if seq_ready.get(key):
+            return name
+    if twelve_ready:
+        return "12b"
+    if open4b_ready:
+        return "open4b"
+    if seq_ready.get("bart-humanizer"):
+        return "bart"
+    return "auto"
 
 
 def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
@@ -142,89 +227,97 @@ def _get_engines(model: str = "auto") -> tuple[GanOrchestrator, object, object]:
         seq_ready = {
             seq_key: mode != "mock" and _seq2seq_available(seq_key) for seq_key in _SEQ2SEQ_KEYS
         }
+        resolved = _resolve_auto_model(model, mode, external_url, seq_ready, twelve_ready, open4b_ready)
         key = (
-            f"{mode}:{backend}:{model}:{int(twelve_ready)}:{int(open4b_ready)}:"
+            f"{mode}:{backend}:{resolved}:{int(twelve_ready)}:{int(open4b_ready)}:"
             f"{int(bool(external_url))}:{''.join('1' if seq_ready[k] else '0' for k in _SEQ2SEQ_KEYS)}:"
             f"{spec.repo}:{spec.spec.get('file')}"
         )
         if key not in _ENGINES:
-            if model == "configured" and not external_url:
+            if resolved == "configured" and not external_url:
                 raise ModelNotReady("No custom humanizer endpoint is configured.", "Set HUMANFORGE_HUMANIZER_URL in .env.")
-            if model == "bonsai":
+            if resolved == "bonsai":
                 raise ModelNotReady("Bonsai is a general writing model, not your specialised humanizer.", "Select the specialised checkpoint or configure your own endpoint.")
-            if model == "open4b" and not open4b_ready:
+            if resolved == "open4b" and not open4b_ready:
                 raise ModelNotReady(
                     "Open Humanizer 4B (Q4_K_M, 2.5 GB) is not downloaded.",
                     "Download gohumanize/gohumanize-open-humanizer gguf/gohumanize-open-humanizer-Q4_K_M.gguf into data/models, or set HUMANFORGE_OPEN4B_GGUF.",
                 )
-            if model == "stack" and mode != "mock" and not seq_ready["flan-t5-base-ft-humanizer"]:
+            if resolved == "stack" and mode != "mock" and not seq_ready["flan-t5-base-ft-humanizer"]:
                 raise ModelNotReady(
                     "Humanizer Stack needs the custom SFT T5-base copy first.",
                     "Train it with scripts/build_humanizer_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py.",
                 )
-            if model == "rnn" and mode != "mock" and not rnn_ready:
+            if resolved == "style-stack" and mode != "mock" and not seq_ready["flan-t5-base-style-humanizer"]:
+                raise ModelNotReady(
+                    "Humanizer Stack v2 needs the style SFT model first.",
+                    "Train it with scripts/build_style_sft_dataset.py and scripts/finetune_flan_t5_base_humanizer.py --init-from data/finetuned/change-humanizer-t5-base.",
+                )
+            if resolved == "rnn" and mode != "mock" and not rnn_ready:
                 raise ModelNotReady(
                     "The RNN Refiner humanizer is not trained yet.",
                     "Run scripts/train_rnn_refiner.py (saves to data/finetuned/rnn-humanizer-t5-base).",
                 )
-            lightweight_auto = model == "auto" and not external_url and not twelve_ready and any(
-                seq_ready[seq_key] for seq_key in _AUTO_SEQ2SEQ_ORDER
-            )
-            if model == "auto" and mode == "mock":
-                humanizer, detector, _default_g = registry.build_engines()
-            elif model == "stack":
+            detector = _shared_detector()
+            if resolved == "stack":
                 if mode == "mock":
-                    humanizer, detector, _default_g = registry.build_engines()
+                    humanizer = registry.build_engines()[0]
                 else:
                     from app.engines.humanizer_stack import HumanizerStack
 
                     humanizer = HumanizerStack()
-                    _default_h, detector, _default_g = registry.build_engines()
-            elif model == "rnn":
+            elif resolved == "style-stack":
                 if mode == "mock":
-                    humanizer, detector, _default_g = registry.build_engines()
+                    humanizer = registry.build_engines()[0]
+                else:
+                    from app.engines.humanizer_stack import HumanizerStack
+
+                    humanizer = HumanizerStack("flan-t5-base-style-humanizer")
+            elif resolved == "rnn":
+                if mode == "mock":
+                    humanizer = registry.build_engines()[0]
                 else:
                     from app.engines.rnn_humanizer import RNNHumanizer
 
                     humanizer = RNNHumanizer()
-                    _default_h, detector, _default_g = registry.build_engines()
-            elif model in _MODEL_TO_SEQ2SEQ:
+            elif resolved in _MODEL_TO_SEQ2SEQ:
                 from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
 
-                humanizer = Seq2SeqHumanizer(_MODEL_TO_SEQ2SEQ[model])
-                _default_h, detector, _default_g = registry.build_engines()
-            elif model == "open4b" or (model == "auto" and open4b_ready and not lightweight_auto and not external_url and not twelve_ready):
+                humanizer = Seq2SeqHumanizer(_MODEL_TO_SEQ2SEQ[resolved])
+            elif resolved == "open4b":
                 from app.engines.open4b import get_open4b_engine
 
                 humanizer = get_open4b_engine()
-                _default_h, detector, _default_g = registry.build_engines()
-            elif model == "12b":
+            elif resolved == "12b":
                 from app.engines.selective import SelectiveHumanizer
 
                 humanizer = SelectiveHumanizer()
-                _default_h, detector, _default_g = registry.build_engines()
-            elif model == "configured" or (model == "auto" and external_url):
-                humanizer, detector, _default_g = registry.build_engines()
-            elif model == "auto":
-                from app.engines.seq2seq_humanizer import Seq2SeqHumanizer
-
-                chosen = next((seq_key for seq_key in _AUTO_SEQ2SEQ_ORDER if seq_ready[seq_key]), None)
-                if chosen is not None:
-                    humanizer = Seq2SeqHumanizer(chosen)
-                    _default_h, detector, _default_g = registry.build_engines()
-                elif twelve_ready:
-                    humanizer, detector, _default_g = registry.build_engines()
-                elif seq_ready["bart-humanizer"]:
-                    humanizer = Seq2SeqHumanizer("bart-humanizer")
-                    _default_h, detector, _default_g = registry.build_engines()
-                else:
-                    humanizer, detector, _default_g = registry.build_engines()
+            elif resolved == "configured" or resolved == "auto":
+                humanizer = registry.build_engines()[0]
             else:
                 raise ModelNotReady(
-                    f"Unknown humanizer model: {model}",
-                    "Choose auto, flan-t5-base, textsight-t5-base, t5, bart, open4b, 12b or configured.",
+                    f"Unknown humanizer model: {resolved}",
+                    "Choose auto, flan-t5-base-style, flan-t5-base-cc, flan-t5-base-ft, style-stack, stack, rnn, flan-t5-base, textsight-t5-base, t5, bart, open4b, 12b or configured.",
                 )
+            # RAM: evict every previously loaded humanizer so only one stays in memory.
+            removed_models = set()
+            for old_key in list(_ENGINES):
+                if old_key == key:
+                    continue
+                removed_models.add(_ENGINE_MODELS.get(old_key, ""))
+                _ENGINES.pop(old_key, None)
+                _ENGINE_MODELS.pop(old_key, None)
+            if "open4b" in removed_models and resolved != "open4b":
+                try:
+                    from app.engines.open4b import stop_open4b_server
+
+                    stop_open4b_server()
+                except Exception:  # noqa: BLE001
+                    pass
+            if removed_models:
+                _free_runtime_memory()
             _ENGINES[key] = (GanOrchestrator(humanizer, detector), humanizer, detector)
+            _ENGINE_MODELS[key] = resolved
         return _ENGINES[key]
 
 
@@ -297,6 +390,7 @@ def system() -> dict:
         "allow_download": bool(settings_store.get_value("models.allow_download", False) or settings.allow_download),
         "gpu_mode": str(settings_store.get_value("models.gpu_mode", "dedicated")),
         "memory_plan": memory_plan(),
+        "memory": memory_status(),
     }
 
 
@@ -468,7 +562,8 @@ def get_job(job_id: str) -> dict:
 @app.post("/api/detect")
 def detect(req: DetectRequest) -> dict:
     try:
-        _gan, _hum, detector = _get_engines()
+        # Detection only needs the shared detector; never loads/evicts a humanizer.
+        detector = _shared_detector()
         result = detector.detect(req.text, req.sensitivity)
         out = detection_schema(result).model_dump()
         out["stats"] = {**out.get("stats", {}), **text_stats(req.text)}

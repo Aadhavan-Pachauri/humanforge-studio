@@ -171,8 +171,9 @@ def evaluate(model, tokenizer, rows: list[dict], device, max_examples: int = 16)
     return {"evaluated": total, "changed": changed, "exact_ref": exact, "samples": samples}
 
 
-def make_model(base_path: Path, tokenizer, device, lora_r: int, lora_alpha: int, checkpointing: bool):
-    from peft import LoraConfig, get_peft_model
+def make_model(base_path: Path, tokenizer, device, lora_r: int, lora_alpha: int, checkpointing: bool,
+               adapter_dir: Path | None = None):
+    from peft import LoraConfig, PeftModel, get_peft_model
     from transformers import AutoModelForSeq2SeqLM
 
     model = AutoModelForSeq2SeqLM.from_pretrained(str(base_path))
@@ -189,10 +190,20 @@ def make_model(base_path: Path, tokenizer, device, lora_r: int, lora_alpha: int,
             model.enable_input_require_grads()
         except Exception:  # noqa: BLE001
             pass
+    if adapter_dir is not None:
+        # Continue training an existing (possibly expanded) LoRA adapter.
+        model = PeftModel.from_pretrained(model, str(adapter_dir), is_trainable=True)
+        if checkpointing:
+            try:
+                model.base_model.model.enable_input_require_grads()
+            except Exception:  # noqa: BLE001
+                pass
+        model.to(device)
+        return model, None
     lora = LoraConfig(
         r=lora_r, lora_alpha=lora_alpha, lora_dropout=0.05, bias="none",
         task_type="SEQ_2_SEQ_LM",
-        target_modules=["q", "v", "k", "o", "wi", "wo"],
+        target_modules=["q", "v", "k", "o", "wi_0", "wi_1", "wo"],
     )
     model = get_peft_model(model, lora)
     model.to(device)
@@ -215,10 +226,13 @@ def main() -> int:
     ap.add_argument("--memory-budget-mb", type=int, default=3500)
     ap.add_argument("--output", default=DEFAULT_OUTPUT)
     ap.add_argument("--init-from", default="", help="Continue from a saved merged checkpoint")
+    ap.add_argument("--lora-adapter", default="", help="Train an existing PEFT LoRA adapter on --init-from (uses adapter rank/config)")
+    ap.add_argument("--save-adapter", default="", help="Save the trained LoRA adapter (before merging) to this directory")
     ap.add_argument("--device", default="auto", choices=["auto", "cpu", "mps"])
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--max-examples", type=int, default=0)
-    ap.add_argument("--max-steps", type=int, default=0, help="Stop after this many optimizer steps (0 = full epoch)")
+    ap.add_argument("--min-examples", type=int, default=16, help="Abort if fewer usable examples remain after encoding")
+    ap.add_argument("--max-steps", type=int, default=0, help="Stop after this many optimizer steps per epoch (0 = full epoch)")
     ap.add_argument("--no-checkpointing", action="store_true")
     args = ap.parse_args()
 
@@ -265,16 +279,30 @@ def main() -> int:
 
     train_ex, skipped = encode_rows(train_rows, tokenizer, args.max_in, args.max_out)
     print(f"Train pairs: {len(train_rows)} -> whole-sequence examples: {len(train_ex)} (skipped: {skipped})", flush=True)
-    if len(train_ex) < 16:
-        print("Not enough examples after encoding.", file=sys.stderr)
+    if len(train_ex) < max(1, args.min_examples):
+        print(f"Not enough examples after encoding ({len(train_ex)} < {args.min_examples}).", file=sys.stderr)
         return 1
     val_ok = [
         r for r in val_rows
         if len(tokenizer(str(r.get("training_input") or r["input"]), add_special_tokens=True)["input_ids"]) <= args.max_in
     ]
 
-    model, lora = make_model(base_path, tokenizer, device, args.lora_r, args.lora_alpha, not args.no_checkpointing)
+    adapter_path = None
+    if args.lora_adapter.strip():
+        adapter_path = Path(args.lora_adapter).expanduser()
+        if not adapter_path.is_absolute():
+            adapter_path = ROOT / adapter_path
+        if not (adapter_path / "adapter_config.json").is_file():
+            raise FileNotFoundError(f"--lora-adapter not found: {adapter_path}")
+        if not init_from:
+            raise SystemExit("--lora-adapter needs --init-from pointing at the base checkpoint it was built on.")
+    model, lora = make_model(
+        base_path, tokenizer, device, args.lora_r, args.lora_alpha, not args.no_checkpointing,
+        adapter_dir=adapter_path,
+    )
     model.print_trainable_parameters()
+    if adapter_path is not None:
+        print(f"LoRA adapter: {adapter_path} (rank/config from adapter_config.json)", flush=True)
     if rss_mb() > args.memory_budget_mb:
         print(f"RSS {rss_mb():.0f} MB already over budget; aborting.", file=sys.stderr)
         return 1
@@ -354,6 +382,17 @@ def main() -> int:
         for s in eval_metrics["samples"]:
             print("  HELD-OUT SOURCE:", s["source"].replace("\n", " ")[:200], flush=True)
             print("  HELD-OUT PRED  :", s["prediction"].replace("\n", " ")[:300], flush=True)
+        # Optionally persist the trained LoRA adapter so future runs can
+        # continue/expand it without factorising merged weights.
+        saved_adapter = ""
+        if args.save_adapter.strip():
+            adapter_out = Path(args.save_adapter).expanduser()
+            if not adapter_out.is_absolute():
+                adapter_out = ROOT / adapter_out
+            adapter_out.mkdir(parents=True, exist_ok=True)
+            model.save_pretrained(str(adapter_out))
+            saved_adapter = str(adapter_out)
+            print(f"Saved LoRA adapter: {adapter_out}", flush=True)
         # Merge LoRA and save a normal T5 checkpoint atomically.
         model.config.use_cache = True
         merged = model.merge_and_unload()
@@ -373,6 +412,8 @@ def main() -> int:
             "val_file": args.val_file, "examples": len(train_ex), "epochs": args.epochs,
             "max_in": args.max_in, "max_out": args.max_out, "lora_r": args.lora_r,
             "lora_alpha": args.lora_alpha, "lr": args.lr, "grad_accum": args.grad_accum,
+            "lora_adapter": str(adapter_path) if adapter_path is not None else "",
+            "saved_adapter": saved_adapter,
             "device": str(device), "history": history, "held_out_samples": eval_metrics["samples"],
             "peak_rss_mb": round(rss_mb()), "elapsed_min": round((time.time() - started) / 60, 1),
             "note": "Custom SFT, whole-sequence LoRA on a copy; merged checkpoint; targets never truncated.",

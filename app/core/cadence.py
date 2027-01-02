@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 import statistics
 
+from app.core.ai_vocab import replace_ai_words
+
 _LEADINS = [
     r"it is worth noting that\s+",
     r"it(?:'s| is) important to note that\s+",
@@ -285,6 +287,9 @@ def apply_cadence(text: str, *, level: int = 1) -> str:
             return _preserve_case(match.group(0), rep_text)
 
         value = re.sub(r"\b(?:" + pattern + r")\b", _swap, value, flags=re.I)
+
+    # 4b. Research-backed AI-typical vocabulary -> everyday human words.
+    value = replace_ai_words(value)
 
     # 5. Contractions.
     for pattern, replacement in _CONTRACTIONS:

@@ -13,7 +13,7 @@ import re
 import threading
 import time
 
-from app.config import CONFIG_DIR, settings
+from app.config import BASE_DIR, CONFIG_DIR, settings
 from app.core import settings_store
 from app.core.chunking import chunk_text, split_sentences
 from app.models import manager
@@ -76,8 +76,14 @@ def apply_sensitivity(probability: float, sensitivity: float) -> float:
     return 1.0 / (1.0 + math.exp(-logit))
 
 
-def _load_calibration_file() -> dict | None:
-    for path in (settings.data_dir / "detector_calibration.json", CONFIG_DIR / "detector_calibration.json"):
+def _load_calibration_file(extra_path=None) -> dict | None:
+    paths = []
+    if extra_path is not None:
+        from pathlib import Path
+
+        paths.append(Path(extra_path))
+    paths += [settings.data_dir / "detector_calibration.json", CONFIG_DIR / "detector_calibration.json"]
+    for path in paths:
         try:
             if path.exists():
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -89,8 +95,8 @@ def _load_calibration_file() -> dict | None:
     return None
 
 
-def load_calibration() -> dict | None:
-    return _load_calibration_file()
+def load_calibration(extra_path=None) -> dict | None:
+    return _load_calibration_file(extra_path)
 
 
 def apply_calibration(score: float, calibration: dict | None) -> float:
@@ -217,8 +223,34 @@ class ClassifierDetector(DetectorEngine):
                     "Install the neural runtime with ./run.sh --download-models",
                 ) from exc
             spec = manager.get_spec("detector")
-            self._model_repo = spec.repo
-            path = snapshot_path("detector")
+            # Optional locally fine-tuned detector (RAID + curated data; see
+            # scripts/finetune_detector_raid.py) takes precedence when present;
+            # otherwise the downloaded HF detector is used. Set
+            # HUMANFORGE_DETECTOR_LOCAL=0 to force the original HF weights.
+            import os
+            from pathlib import Path
+
+            local_dir = None
+            if os.environ.get("HUMANFORGE_DETECTOR_LOCAL", "1") != "0":
+                candidates = []
+                local = spec.spec.get("local_path")
+                if local:
+                    candidates.append(Path(str(local)))
+                candidates.append(Path("data/finetuned/detector-e5-raid"))
+                for candidate in candidates:
+                    if not candidate.is_absolute():
+                        candidate = BASE_DIR / candidate
+                    if (candidate / "config.json").is_file() and (
+                        (candidate / "model.safetensors").is_file() or any(candidate.glob("pytorch_model*.bin"))
+                    ):
+                        local_dir = candidate
+                        break
+            if local_dir is not None:
+                path = local_dir
+                self._model_repo = f"local:{local_dir.name}"
+            else:
+                path = snapshot_path("detector")
+                self._model_repo = spec.repo
             self._tokenizer = AutoTokenizer.from_pretrained(str(path), use_fast=True)
             # CPU unless CUDA is available: sentence batch scoring is fast and
             # DeBERTa attention masks have been unstable on MPS.
@@ -239,9 +271,12 @@ class ClassifierDetector(DetectorEngine):
             self._labels = {str(k): str(v) for k, v in id2label.items()}
             self._num_labels = len(self._labels) or 2
             self._ai_idx = _ai_label_index({int(k): v for k, v in id2label.items()})
-            self._calibration = load_calibration()
-            arch = self._labels.get(str(self._ai_idx), self._ai_idx)
-            self.name = f"Detector ({spec.repo.split('/')[-1]}: {arch})"
+            self._calibration = load_calibration(local_dir / "calibration.json" if local_dir is not None else None)
+            if local_dir is not None:
+                self.name = "Detector (e5-small RAID + curated fine-tune)"
+            else:
+                arch = self._labels.get(str(self._ai_idx), self._ai_idx)
+                self.name = f"Detector ({spec.repo.split('/')[-1]}: {arch})"
 
     # ----------------------------------------------------------------- scores
     def _predict_batch(self, texts: list[str]) -> list[dict]:

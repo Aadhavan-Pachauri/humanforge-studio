@@ -63,7 +63,10 @@ T5 checkpoints:
 
 | UI option | Repository | Params | Local size | Notes |
 |---|---|---|---|---|
-| `auto` → custom SFT copy (`flan-t5-base-ft`) | local `data/finetuned/flan-t5-base-humanizer` (base `danibor/flan-t5-base-humanizer`) | 250M | ~0.95 GB | Our LoRA SFT copy trained on 4,348 openly licensed AI→human pairs; auto default once trained |
+| `auto` → style SFT (`flan-t5-base-style`) | local `data/finetuned/style-humanizer-t5-base` (expanded LoRA, base `danibor/flan-t5-base-humanizer`) | 250M | ~0.95 GB | Whole-sentence rewrites + plain human word choices; trained on change-conditioned human pairs, ASSET human simplifications and hard-filtered whole-sentence paraphrases; auto default once trained |
+| `flan-t5-base-cc` | local `data/finetuned/change-humanizer-t5-base` | 250M | ~0.95 GB | Change-conditioned SFT (11,043 rows); Edit strength maps to 10/30/50/70/100% word-change control |
+| `style-stack` | Humanizer Stack v2 on the style checkpoint | 250M | ~0.95 GB | Style SFT drafts at three temperatures → cadence + AI-word cleanup → Critic with Edit-strength change floor |
+| `flan-t5-base-ft` | local `data/finetuned/flan-t5-base-humanizer` (base `danibor/flan-t5-base-humanizer`) | 250M | ~0.95 GB | Earlier LoRA SFT copy trained on 4,348 openly licensed AI→human pairs |
 | T5-base (HF) | `danibor/flan-t5-base-humanizer` | 250M | ~0.95 GB | Older T5-base humanizer; loads the raw HF weights on CPU |
 | T5-base (textsightai) | `textsightai/humanizer-t5-base` | 250M | ~0.89 GB | Same flan-T5-base family; downloaded locally. Its drafts often ramble and stop mid-word, so the guard trims to the last complete sentence and rejects drafts below the meaning gate — it frequently returns the original with a warning |
 | T5-small | `textsightai/humanizer-t5-small` | 60M | ~0.24 GB | Smallest; can hallucinate and run on |
@@ -71,12 +74,17 @@ T5 checkpoints:
 | Open Humanizer 4B | `gohumanize/gohumanize-open-humanizer` Q4_K_M | 4B | 2.5 GB | Opt-in; needs llama-server Metal + ~2.5–3 GB RAM |
 
 `auto` order: configured endpoint (`HUMANFORGE_HUMANIZER_URL`) →
-`flan-t5-base-ft-humanizer` (custom SFT copy, once trained) →
+`flan-t5-base-style-humanizer` (style SFT, once trained) →
+`flan-t5-base-cc-humanizer` (change-conditioned) →
+`flan-t5-base-ft-humanizer` (custom SFT copy) →
 `flan-t5-base-humanizer` → `textsightai/humanizer-t5-base` →
 `textsightai/humanizer-t5-small` → 12B if downloaded → 4B if downloaded → BART →
 error. Each explicit UI option loads exactly the weights named for it; a local
 LoRA checkpoint is never silently substituted, and the cached Hugging Face base
-weights are never modified.
+weights are never modified. Only one humanizer checkpoint stays loaded at a
+time (switching models evicts the previous one and frees MPS memory), and one
+detector instance is shared by every request — `GET /api/system` reports
+`memory.process_rss_mb`, cached engines and loaded humanizer models.
 
 ### Custom SFT copy (`flan-t5-base-ft`)
 
@@ -253,6 +261,158 @@ and formatting still need review.
 smoke run peaked at 408 MB RSS and skipped 2/128 over-length pairs rather than
 truncating. It is not used automatically by any UI option.
 
+### Change-conditioned, style SFT and expanded LoRA (`flan-t5-base-style`)
+
+Three stages of generator training build on the custom SFT copy
+(`data/finetuned/change-humanizer-t5-base` for change-conditioning and
+`data/finetuned/style-humanizer-t5-base` for style):
+
+1. **Change-conditioned SFT (`data/finetuned/change-humanizer-t5-base`).**
+   `scripts/build_change_conditioned_dataset.py` turns goHumanize, jialinyyzz
+   and SciDet-Bench (AI text → authentic human reference) into 11,043 rows with
+   fields `ai_input`, `human_output`, the exact UI change percentage
+   (`1 - SequenceMatcher(word ratio)`) and control buckets 10/30/50/70/100
+   (80–100% bucket oversampled ×4). `scripts/finetune_flan_t5_base_humanizer.py
+   --init-from data/finetuned/flan-t5-base-humanizer-pre-paws --train-file
+   data/training_data/change_conditioned_sft_train.jsonl --epochs 1
+   --max-steps 1000 --lr 2e-4` ran for 1,000 optimizer steps (batch 1, grad
+   checkpointing, 0.41 s/step, 9.4 min, peak RSS 1,125 MB). The prompt is
+   `Rewrite this text changing about N% of its words (...):` and Edit strength
+   0–20/21–40/41–60/61–80/81–100 maps to 10/30/50/70/100% (≥81% means
+   “rewrite whole sentences”).
+2. **Research-backed human word choices (`app/core/ai_vocab.py`).**
+   AI-typical vocabulary from Kobak et al. (2024) “Delving into ChatGPT usage
+   in academic writing”, Liang et al. (2023) and a frequency comparison of 240
+   AI vs 240 human RAID documents (e.g. *delves, tapestry, intricate, pivotal,
+   leverage, showcase, underscore, streamline, facilitate, foster, robust,
+   comprehensive, holistic, landscape, realm, myriad, utilize, significantly,
+   demonstrates, explores*) is mapped to everyday alternatives (*digs into, mix
+   of, complex, key, use, show, highlight, simplify, help, build, strong,
+   complete, whole, field, area, many, use, much, shows, looks at*). The
+   cadence editor applies these swaps (level 1+) and the style dataset uses the
+   lexicon to select rows where AI-typical words disappear in the human target.
+3. **Style SFT (`data/finetuned/style-humanizer-t5-base`, 9,891 train /
+   678 val rows).** `scripts/build_style_sft_dataset.py` combines:
+   - 3,551 unique change-conditioned rows selected for whole-sentence
+     restructuring (70/100% buckets) and human word choice, oversampled so the
+     100% bucket is ~28% of the training mix;
+   - 1,500 human-written whole-sentence simplification pairs from ASSET
+     (`facebook/asset`, CC BY-SA 4.0, Alva-Manchego et al. ACL 2020;
+     `scripts/build_paraphrase_sft_dataset.py` filters 8–60-word originals,
+     meaning ≥ 0.62, clean punctuation) — 200 held-out test pairs;
+   - 3,000 short whole-sentence paraphrase pairs from
+     `humarin/chatgpt-paraphrases` (OpenRAIL; ChatGPT paraphrases of SQuAD-2
+     and CNN sentences; **LLM-written targets, tagged
+     `llm_paraphrase_target`**) — `scripts/build_paraphrase_humarin.py` fetches
+     4,000 source rows politely from the public datasets-server API, requires
+     clean sentences, zero AI-typical words in the target, word change
+     0.40–0.97 and meaning ≥ 0.40, prioritising the most-changed paraphrase per
+     source (511 control-100 and 1,535 control-70 train pairs); 281 held-out.
+   Training prompt adds `Use plain, everyday human word choices; avoid
+   AI-sounding words such as "delve", "leverage", "tapestry" and
+   "furthermore".` to the change instruction.
+4. **Expanded current LoRA instead of a new one
+   (`scripts/expand_lora_from_merged.py`).** Earlier runs merged LoRA into the
+   checkpoint without saving adapter files, so the current style LoRA
+   (r=32, alpha=64, q/k/v/o/wo) was reconstructed exactly from the weight delta
+   `style_v1 − change_conditioned` (SVD numerical rank 32 per module) and
+   expanded to **rank 64 / alpha 128** with **q,k,v,o,wo,wi_0,wi_1** coverage
+   (T5’s gated FFN uses `wi_0`/`wi_1`, which the old `wi` target never
+   matched). The old update sits in ranks 0–31, fresh PEFT-initialised capacity
+   in ranks 32–63 and new modules, so base + expanded adapter reproduces the
+   old model (max |Δlogit| 1.5e-4) while trainable parameters rise from 9.24 M
+   to **27.13 M (2.94×)**. `--lora-adapter` / `--save-adapter` in
+   `scripts/finetune_flan_t5_base_humanizer.py` continue and persist this
+   adapter. The continuation run (2,800 optimizer steps, lr 2e-4, batch 1,
+   gradient checkpointing, 28.1 min, peak RSS 838 MB, mean train loss 1.859,
+   0.45–0.62 s/step) produced the promoted checkpoint
+   `data/finetuned/style-humanizer-t5-base` (v2); the earlier run is kept at
+   `style-humanizer-t5-base-v1`, and the trained bigger adapter is at
+   `data/finetuned/style-lora-r64-trained` (108.6 MB).
+5. **Critic with Edit-strength floor.** `Seq2SeqHumanizer` and
+   `HumanizerStack` set minimum word-change floors per control bucket
+   (10→15%, 30→20%, 50→30%, 70→40%, 100→50%). Drafts meeting the floor always
+   beat lower-detector drafts that do not; when none meet it, hotter retries
+   run and the Critic keeps the highest-change valid draft (with a visible
+   warning) instead of a near-copy. At Edit strength 100 the target floor is
+   50% word change.
+
+**Measured on held-out style rows (`scripts/eval_style_humanizer.py`, 10 rows
+per control bucket, greedy beam 4, new RAID detector calibrated):**
+
+| Model | Strength bucket | Mean word change | Floor hit | Meaning | Detector before → after | Better on | AI-typical words |
+|---|---|---|---|---|---|---|---|
+| `flan-t5-base-cc` | 100% | 0.199 | 0% | 0.842 | 0.83 → 0.791 (−0.039) | 9/10 | 0.5 → 0.4 |
+| style SFT v1 (r=32, old mix) | 100% | 0.269 | 0% | 0.809 | 0.83 → 0.773 (−0.056) | 9/10 | 0.5 → 0.4 |
+| **style SFT v2 (expanded r=64, new mix)** | **100%** | **0.349** (median 0.399) | **10%** | **0.738** | **0.83 → 0.678 (−0.152)** | **8/10** | **0.5 → 0.2** |
+| `flan-t5-base-cc` | 70% | 0.193 | 0% | 0.889 | 0.699 → 0.517 (−0.181) | 9/10 | 0.1 → 0.0 |
+| style SFT v1 | 70% | 0.237 | 0% | 0.862 | 0.699 → 0.512 (−0.187) | 8/10 | 0.1 → 0.0 |
+| **style SFT v2** | **70%** | **0.284** | **20%** | **0.801** | **0.699 → 0.519 (−0.180)** | **10/10** | **0.1 → 0.0** |
+
+All drafts ended complete (10/10). The trend is real: more training on the
+high-change + paraphrase mix raises word change and detector suppression, but
+strength 100 still misses the 50% floor on 9/10 held-out rows and meaning drops
+(0.738), so this is **not yet** “restructure almost every word” on every text;
+short declarative sentences in particular are still rewritten conservatively.
+`style-stack` (style SFT drafts at three temperatures + cadence/AI-word cleanup
++ Critic) reached 60% word change with no warnings on the one-sentence example
+“Artificial intelligence is rapidly becoming a fundamental technology to
+transform modern global infrastructure.” (detector 0.59 → 0.66, i.e. worse on
+that short input) — inspect outputs before use.
+
+### GAN Arena (`#/gan`) and offline adversarial training
+
+The **GAN Arena** sidebar page runs the generator (the selected humanizer) against
+the local discriminator (the e5-small detector, now the RAID + curated
+fine-tune) for 1–5 rounds:
+
+- each round rewrites the current best text with the generator, re-scores it
+  with the discriminator, and accepts it only when a reward
+  `0.65 × (1 − AI score) + 0.35 × meaning` beats the previous best and meaning
+  is above the floor; rejected rounds are retried;
+- the page shows before/after scores, meaning/entity/length metrics, a round
+  table with reasons and previews, and live process RSS / loaded humanizer
+  from `GET /api/system`. A single humanizer is cached and the previous model
+  is evicted on every switch; the detector is shared;
+- `POST /api/gan` (JSON) and `POST /api/gan/stream` (SSE) back the page.
+
+Offline adversarial training (`scripts/train_gan_adversarial.py`) trains the
+two models individually first — generator on style SFT, discriminator on RAID +
+curated data — then alternates short rounds: the generator drafts rewrites for
+a batch mixing RAID AI documents (from the discriminator’s training split, not
+the held-out eval rows) and paraphrase validation prompts; only drafts that
+preserve meaning, meet the change floor **and** lower the discriminator score
+are used as generator SFT targets (this is how RAID AI prompts reach generator
+training even though RAID has no aligned human originals); every draft/prompt
+is then an AI hard negative for the discriminator and the human originals plus
+RAID human training documents are its human examples. Checkpoints:
+`data/finetuned/gan-humanizer-t5-base`, `data/finetuned/gan-detector-e5`,
+with per-round JSONL, training logs and `report.json` under
+`data/finetuned/gan-adversarial/`.
+
+**Measured run (2 rounds, 24 prompts/round = 12 paraphrase validation pairs +
+12 RAID AI training documents, 48 generator steps and 20 detector steps per
+round, 443 s):**
+
+| Round | Candidates | Valid | Rewarded | Mean detector source → draft | Selected mean detector / meaning / change | Discriminator mixed-eval AUROC / TPR@FPR5 |
+|---|---|---|---|---|---|---|
+| 1 (style v2 generator, RAID detector) | 22 | 11 | 8 | 0.933 → 0.750 (Δ −0.183) | 0.655 / 0.697 / 0.457 | 0.8901 → 0.8908 / 0.6006 → 0.6063 |
+| 2 (round-1 generator, round-1 detector) | 24 | 10 | 7 | 0.939 → 0.753 (Δ −0.186) | 0.636 / 0.715 / 0.472 | 0.8908 → 0.8915 / 0.6063 → 0.6121 |
+
+Both rounds updated the generator (48 steps, 48/49 repeated rewarded rows,
+r=64 LoRA, loss 1.29 / 1.26) and the discriminator (20 steps, 82–84 rows).
+The detector change is small (7/696 mixed-eval rows changed hands), which is
+expected from 20 steps on ~80 rows. Held-out generator check
+(`data/finetuned/gan-eval-report.json`, 8 style rows per bucket): strength 100
+mean word change 0.323 (median 0.289, floor hit 1/8), meaning 0.730, detector
+0.821 → 0.725 (better on 7/8), AI-typical words 0.25 → 0.0; strength 70 change
+0.215, meaning 0.872, detector 0.732 → 0.542. That is roughly on par with style
+v2 on a different 8-row subset, not a clear generalisation win, so style v2
+stays the auto default and the GAN checkpoints remain separate
+(`gan-humanizer-t5-base` / `gan-detector-e5`). A live `/api/gan` call on the
+short example took 6.3 s and correctly rejected a round whose reward
+(0.569) did not beat the untouched text (0.616).
+
 ### Clever AI widget page (`#/clever`)
 
 Clever AI Humanizer (`cleverhumanizer.ai`) offers free **embeddable widgets**
@@ -276,10 +436,34 @@ adds a dedicated **Clever AI widget** page in the sidebar:
 
 ### AI detector and sensitivity
 
-The default classifier is `MayZhou/e5-small-lora-ai-generated-detector` with
-Platt calibration fitted on 480 RAID documents (AUROC 0.9756). It scores each
-sentence inside a three-sentence context window. Sensitivity now shifts the
-decision point itself as well as the underline threshold:
+The base weights are `MayZhou/e5-small-lora-ai-generated-detector` with Platt
+calibration fitted on 480 RAID documents (AUROC 0.9756 on that RAID sample).
+When `data/finetuned/detector-e5-raid` exists it takes precedence (set
+`HUMANFORGE_DETECTOR_LOCAL=0` to force the original weights). That detector is
+a LoRA r=8 fine-tune (query/key/value + classifier, merged) trained by
+`scripts/build_detector_dataset.py` + `scripts/finetune_detector_raid.py` on
+2,964 rows — 384 RAID train documents, 900 goHumanize, 800 jialinyyzz, 880
+SciDet-Bench human/AI — and calibrated on 696 held-out rows (RAID holdout 96,
+goHumanize test 240, jialinyyzz validation 160, SciDet held-out 200). LoRA
+training used batch 4 × 320 tokens with gradient checkpointing on CPU/MPS,
+1,482 steps over 2 epochs (396 s, ~250 MB RSS). Measured by
+`scripts/eval_detector_retrain.py` (`data/finetuned/detector-e5-raid/compare-report.json`):
+
+| Held-out split | n | AUROC old → new | TPR@5%FPR old → new | Balanced acc@0.5 old → new |
+|---|---|---|---|---|
+| RAID holdout | 96 | 0.980 → 0.930 | 0.854 → 0.750 | 0.896 → 0.781 |
+| goHumanize test | 240 | 0.764 → 0.896 | 0.383 → 0.692 | 0.704 → 0.829 |
+| jialinyyzz validation | 160 | 0.482 → 0.686 | 0.050 → 0.138 | 0.494 → 0.638 |
+| SciDet-Bench held-out | 200 | 0.371 → 0.972 | 0.000 → 0.830 | 0.475 → 0.840 |
+| **Mixed eval** | **696** | **0.644 → 0.885** | **0.227 → 0.589** | **0.616 → 0.782** |
+
+The new detector generalises much better across sources and stops scoring
+casual human text as AI (old casual human 0.91 vs new 0.59 on a spot check),
+but it is slightly weaker on the 96-row RAID holdout (the old model was already
+RAID-trained, possibly on those documents) and a formal human news sentence
+still reads 0.77 at sensitivity 0.50. It scores each sentence inside a
+three-sentence context window. Sensitivity shifts the decision point itself as
+well as the underline threshold:
 
 - the slider applies a logit offset of `4.0 × (sensitivity − 0.5)` to every
   score (`±2.0` at the ends), so the overall AI percentage moves live without

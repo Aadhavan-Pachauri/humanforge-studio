@@ -150,6 +150,47 @@ flan-t5-base-cc-humanizer:
     rewriting. Input prefix: "Rewrite this text changing about N% of its
     words (...):". Saved under data/finetuned/change-humanizer-t5-base.
 
+flan-t5-base-style-humanizer:
+  id: ""
+  name: "T5-base Humanizer (style SFT: whole sentences + human words)"
+  role: selective-humanization
+  backend: seq2seq
+  params_b: 0.25
+  size_gb: 0.95
+  license: Apache-2.0 (base weights, danibor/flan-t5-base-humanizer)
+  max_length: 512
+  prompt_prefix: ""
+  change_conditioned: true
+  style_conditioned: true
+  local_path: data/finetuned/style-humanizer-t5-base
+  notes: >
+    Style SFT copy built on change-humanizer-t5-base. Training mix (9,891
+    train / 678 held-out rows): 3,551 unique rows selected for whole-sentence
+    restructuring (control buckets 70/100) and human word choice (AI-typical
+    words in the input that the authentic human target does not use; lexicon
+    from Kobak et al. 2024 "Delving into ChatGPT usage", Liang et al. 2023 and
+    the RAID AI-vs-human frequency analysis in app/core/ai_vocab.py),
+    oversampled so control-100 rows are 2,720 of 9,891 (27.5%); 1,500
+    human-written whole-sentence simplification pairs from ASSET
+    (facebook/asset, validation split, CC BY-SA 4.0, Alva-Manchego et al.
+    ACL 2020, 200 test pairs held out); and 3,000 short whole-sentence
+    paraphrase pairs from humarin/chatgpt-paraphrases (OpenRAIL, ChatGPT
+    paraphrase targets tagged llm_paraphrase_target, 511 control-100 rows, 281
+    held out). Training used the expanded current LoRA: rank 64 / alpha 128,
+    target modules q,k,v,o,wo,wi_0,wi_1 (27.13M trainable, 2.94x the original
+    9.24M rank-32 adapter; the old style LoRA was reconstructed exactly from
+    the merged delta and expanded; adapter saved at
+    data/finetuned/style-lora-r64-trained), 2,800 steps at lr 2e-4, batch 1,
+    grad checkpointing, 28.1 min, peak RSS 838 MB, train loss 1.859. Held-out
+    style eval (10 rows each): control 100 mean word change 0.349 (median
+    0.399, 10% meet the 0.50 floor; v1 0.269, cc 0.199), meaning 0.738,
+    detector 0.83 -> 0.678 (better on 8/10); control 70 change 0.284, meaning
+    0.801, detector 0.699 -> 0.519. Input prefix extends the change-conditioned
+    instruction with: "Use plain, everyday human word choices; avoid
+    AI-sounding words such as \"delve\", \"leverage\", \"tapestry\" and
+    \"furthermore\"." v1 backup: data/finetuned/style-humanizer-t5-base-v1.
+    Saved under data/finetuned/style-humanizer-t5-base.
+
 t5-base-humanizer:
   id: textsightai/humanizer-t5-base
   name: T5-base Humanizer (textsightai)
@@ -194,6 +235,13 @@ detector:
   # the underline threshold. Step up to tropa-mini (DeBERTa-v3-large, ~1.7 GB)
   # or desklib/ai-text-detector-v1.01 if you have more GPU memory.
   # Override with HUMANFORGE_DETECTOR_MODEL.
+  # When data/finetuned/detector-e5-raid exists (scripts/finetune_detector_raid.py),
+  # ClassifierDetector loads it with its calibration.json instead: LoRA r=8
+  # fine-tune of this base on RAID train + goHumanize + jialinyyzz + SciDet.
+  # Held-out mixed eval (696 rows): AUROC 0.644 -> 0.885, TPR@FPR5 0.227 ->
+  # 0.589; per-source AUROC: RAID 0.980 -> 0.930 (n=96), goHumanize 0.764 ->
+  # 0.896, SciDet 0.371 -> 0.972, jialinyyzz 0.482 -> 0.686. Set
+  # HUMANFORGE_DETECTOR_LOCAL=0 to force the original HF weights.
   id: MayZhou/e5-small-lora-ai-generated-detector
   role: discriminator
   backend: classifier          # classifier | llm
